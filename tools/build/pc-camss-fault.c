@@ -38,6 +38,10 @@ typedef uint8_t u8;
 #define VFE_WM_VIDEO_FULL_Y 0
 #define VFE_WM_VIDEO_FULL_C 1
 #define VFE_BUS_WM_ADDR_STATUS_0(n) (n)
+#define BUS_REG_BASE 0
+#define BIT(n) (1U << (n))
+#define writel(v, addr) (*(addr) = (v))
+enum { VFE_BUS_WM_PACKER_FMT_V3_TP_10, VFE_BUS_WM_PACKER_FMT_V3_PLAIN_8_LSB_MSB_10 };
 #define readl(reg) (*(reg))
 static bool camss_ife860_is_ubwc(u32 fmt)
 {
@@ -47,12 +51,12 @@ struct camss_video {
 	struct vb2_queue vb2_q;
 	struct v4l2_format active_fmt;
 	bool ife860_ubwc;
-	struct { struct { unsigned int data_offset; } plane[2]; } ubwc;
+	struct { struct camss_ife860_ubwc_plane { unsigned int data_offset, meta_stride, frame_size; } plane[2]; } ubwc;
 };
 struct vfe_output {
 	int state, wm_num, stops;
 	struct camss_buffer *buf[2];
-	struct { unsigned int bus_client; } wm[2];
+	struct { unsigned int bus_client, plane; } wm[2];
 	struct { unsigned int active_num; } gen2;
 	struct camss_video video_out;
 };
@@ -63,7 +67,7 @@ struct vfe_hw_ops {
 	void (*reg_update)(struct vfe_device *, unsigned);
 };
 struct resource { const struct vfe_hw_ops *hw_ops; unsigned line_num, vfe_num; };
-struct vfe_device { const struct resource *res; struct vfe_line line[4]; bool output_lock; int updates; u32 base[2]; };
+struct vfe_device { const struct resource *res; struct vfe_line line[4]; bool output_lock; int updates; u32 base[1024]; };
 struct camss {
 	struct notifier_block fault_nb;
 	struct iommu_domain *dma_domain;
@@ -180,8 +184,41 @@ static void paired_completion(u32 format)
 	assert(o->buf[0] == &first && o->buf[1] == &second);
 }
 
+static void check_plane_switch(void)
+{
+	struct vfe_device vfe = {0};
+	struct vfe_output *o = &vfe.line[0].output[0];
+	struct camss_video *v = &o->video_out;
+	struct v4l2_pix_format_mplane *pix = &v->active_fmt.fmt.pix_mp;
+
+	v->ife860_ubwc = true;
+	o->wm_num = 2;
+	o->wm[1].plane = o->wm[1].bus_client = 1;
+	pix->width = 1632;
+	pix->height = 1224;
+	pix->plane_fmt[0].bytesperline = 1664;
+	pix->pixelformat = V4L2_PIX_FMT_QC08C;
+	for (int i = 0; i < 2; i++)
+		v->ubwc.plane[i].frame_size = 0x200000 >> i;
+	vfe_output_start_pix(&vfe, o);
+	for (int i = 0; i < 2; i++) {
+		assert(vfe.base[VFE_BUS_WM_UBWC_MODE_CFG(i)] & WM_UBWC_EN);
+		assert(vfe.base[VFE_BUS_WM_FRAME_INCR(i)] == 0x2000U >> i);
+	}
+	vfe.base[VFE_BUS_WM_FULL_ADDR_CFG] = 0xff;
+	pix->pixelformat = V4L2_PIX_FMT_NV12;
+	vfe_output_start_pix(&vfe, o);
+	assert(!vfe.base[VFE_BUS_WM_FULL_ADDR_CFG]);
+	for (int i = 0; i < 2; i++) {
+		assert(!vfe.base[VFE_BUS_WM_UBWC_MODE_CFG(i)]);
+		assert((vfe.base[VFE_BUS_WM_FRAME_INCR(i)] << 8) == (1664U * 1224 >> i));
+	}
+	puts("IFE860: UBWC to NV12 resets compression, byte offset and both frame increments");
+}
+
 int main(void)
 {
+	check_plane_switch();
 	paired_completion(V4L2_PIX_FMT_NV12);
 	paired_completion(V4L2_PIX_FMT_QC08C);
 	paired_completion(V4L2_PIX_FMT_QC10C);

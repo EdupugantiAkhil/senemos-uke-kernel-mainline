@@ -133,6 +133,7 @@ static void exercise(u32 fourcc, u32 w, u32 h, u32 expected)
 		uv = plane->bytesperline * h;
 		assert(plane->bytesperline >= w && plane->bytesperline < w + 256);
 		assert(size == uv + uv / 2);
+		assert((uv / 2) % 256 == 0);
 	} else {
 		assert(!camss_ife860_ubwc_layout(fourcc, w, h, &v.ubwc));
 		uv = v.ubwc.plane[1].data_offset;
@@ -238,7 +239,7 @@ int main(void)
 {
 	const u32 formats[] = { V4L2_PIX_FMT_NV12, V4L2_PIX_FMT_QC08C, V4L2_PIX_FMT_QC10C };
 	const u32 rear[] = { 1566720, 1634304, 2379776 };
-	const u32 front[] = { 2996352, 3162112, 4308992 };
+	const u32 front[] = { 3055104, 3162112, 4308992 };
 
 	unsigned int checked = 0, rejected = 0;
 

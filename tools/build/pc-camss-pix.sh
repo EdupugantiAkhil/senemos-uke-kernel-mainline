@@ -37,6 +37,8 @@ if [[ ${CC:-gcc} == *clang* ]]; then flags+=(-fsanitize-trap=undefined); fi
 
 {
     sed -n '/^static bool vfe_780_output_is_ubwc(/,/^}/p; /^int vfe_780_pix_consumed(/,/^}/p' "$cam/camss-vfe-780.c"
+    sed -n '/^#define VFE_BUS_UBWC_STATIC_CTRL/,/^#define VFE_BUS_WM_FULL_ADDR_CFG/{ /ADDR_STATUS_0/!p; }
+            /^static void vfe_output_start_pix(/,/^}/p' "$cam/camss-vfe-780.c"
     sed -n '/^static void vfe_fault_line(/,/^}/p; /^int camss_ife_write_fault(/,/^}/p' "$cam/camss-vfe.c"
     sed -n '/^static void qcom_uke_smmu_notify_fault(/,/^}/p' "$1/drivers/iommu/arm/arm-smmu/arm-smmu-qcom.c"
 } > "$tmp/fault.inc"
