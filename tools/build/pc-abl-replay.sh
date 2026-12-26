@@ -65,6 +65,10 @@ fi
 cc -std=gnu11 -O2 -Wall -Werror -I. -I"$arch" -I"$fdt" "$here/pc-abl-replay.c" \
     "$fdt"/{fdt,fdt_ro,fdt_rw,fdt_sw,fdt_wip,fdt_addresses,fdt_check,fdt_overlay,fdt_empty_tree,fdt_strerror}.c -o check
 ./check "$base" "$overlay" "$live" >graph
+# Check the paired CAMSS and Iris layouts whenever the fault-aware tree is replayed.
+if [[ -f $root/include/linux/soc/qcom/uke-camss-fault.h ]]; then
+    bash "$here/pc-camss-pix.sh" "$root" >&2
+fi
 if [[ -n $camera_fw ]]; then
     [[ $profiles_seen == OS3.0.304.0.WOZMIXM && -s camera-profiles.h ]] || {
         echo "Camera firmware replay requires the Global 304 pair and camera profiles" >&2
