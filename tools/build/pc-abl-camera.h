@@ -59,6 +59,37 @@ static const struct {
 	  .extra = { 0xacfc400, 0xb0, 0xacfc700, 0x300 }, .nextra = 4 },
 };
 
+/* PIDs belong to each engine's bus. They are not SMMU stream IDs. */
+static bool camera_engine_ids(const void *fdt)
+{
+	static const struct {
+		const char *path, *compat;
+		u32 pid[4], count;
+	} expected[] = {
+		{ JPEG, "qcom,cam_jpeg_enc_780", { 17, 19 }, 2 },
+		{ JDMA, "qcom,cam_jpeg_dma_780", { 16, 18 }, 2 },
+		{ ICP, "qcom,cam-icp_v2_1", { 11 }, 1 },
+		{ BPS, "qcom,cam-bps880", { 6, 30 }, 2 },
+		{ IPE, "qcom,cam-ipe680", { 15, 14, 13, 31 }, 4 },
+		{ SFE0, "qcom,sfe860", { 11, 0 }, 2 },
+		{ SFE1, "qcom,sfe860", { 12, 1 }, 2 },
+		{ CRE, "qcom,cre", { 7, 31 }, 2 },
+	};
+
+	for (unsigned i = 0; i < ARRAY_SIZE(expected); i++) {
+		const typeof(*expected) *e = &expected[i];
+		int node = fdt_path_offset(fdt, e->path);
+		fdt32_t pid[4];
+
+		for (unsigned j = 0; j < e->count; j++)
+			pid[j] = cpu_to_fdt32(e->pid[j]);
+		if (!uke_front_bytes(fdt, node, "compatible", e->compat, strlen(e->compat) + 1) ||
+		    !uke_front_bytes(fdt, node, "cam_hw_pid", pid, e->count * sizeof(*pid)))
+			return false;
+	}
+	return true;
+}
+
 static bool camera_engines(const void *fdt)
 {
 	int soc = fdt_path_offset(fdt, "/soc");
@@ -347,6 +378,8 @@ static const char *camera_check(const void *fdt)
 {
 	bool jpeg = false, icp = false;
 
+	if (!camera_engine_ids(fdt))
+		return "camera engine revision or port";
 	if (!camera_engines(fdt))
 		return "camera engine resources";
 	if (!camera_ipc_routes(fdt))
@@ -460,6 +493,30 @@ static void check_camera_resources(const void *fdt)
 			u32 start = j ? e->extra[j - 2] : e->base;
 			u32 len = j ? e->extra[j - 1] : e->size;
 			fdt32_t alias[] = { cpu_to_fdt32(start + len - 1), cpu_to_fdt32(2) };
+		const char *keys[] = { "compatible", "cam_hw_pid" };
+
+		for (unsigned j = 0; j < ARRAY_SIZE(keys); j++) {
+			memcpy(input, fdt, fdt_totalsize(fdt));
+			int node = fdt_path_offset(input, e->path);
+
+			require(!fdt_delprop(input, node, keys[j]), keys[j]);
+			require(!camera_engine_ids(input), "missing camera identity");
+			tests++;
+		}
+		for (unsigned j = 0; ; j++) {
+			int bytes;
+
+			memcpy(input, fdt, fdt_totalsize(fdt));
+			int node = fdt_path_offset(input, e->path);
+			fdt32_t *pid = fdt_getprop_w(input, node, "cam_hw_pid", &bytes);
+
+			require(pid && bytes > 0 && bytes % 4 == 0, "camera PID list");
+			if (j >= (unsigned)bytes / 4)
+				break;
+			pid[j] ^= cpu_to_fdt32(1);
+			require(!camera_engine_ids(input), "wrong camera PID");
+			tests++;
+		}
 
 			require(!fdt_open_into(fdt, input, sizeof(input)), "copy for MMIO test");
 			int node = fdt_add_subnode(input, fdt_path_offset(input, "/soc"), "test-owner");

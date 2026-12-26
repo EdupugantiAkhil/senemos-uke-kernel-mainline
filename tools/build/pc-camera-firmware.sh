@@ -155,3 +155,7 @@ if grep -q "^static int eva_ipc_start(" "$media/sm7675-eva-platform.c"; then
 fi
 "${CC:-cc}" -std=gnu11 -O2 -Wall -Werror "${owner_flags[@]}" -I. -I"$media" "$here/pc-camera-ipc.c" -o ipc
 ./ipc
+
+# Check the ICP control protocol against synthetic messages only.
+"${RUSTC:-rustc}" --edition=2021 --test -Dwarnings "$here/pc-camera-icp.rs" -o icp
+./icp

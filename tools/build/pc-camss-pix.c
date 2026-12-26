@@ -135,12 +135,63 @@ static void exercise(u32 fourcc, u32 w, u32 h, u32 expected)
 	layouts++;
 }
 
+static void raw_pitch(u32 fourcc, u32 width, u32 height, bool full,
+		      u32 planes, u32 request, u32 expected)
+{
+	const struct camss_format_info fi = {
+		.pixelformat = fourcc, .planes = 1,
+		.hsub = {{1, 1}}, .vsub = {{1, 1}}, .bpp = {10},
+	};
+	struct camss_video v = { .formats = &fi, .nformats = 1, .rdi860_padded_raw10 = full };
+	struct v4l2_pix_format_mplane *pix = &v.active_fmt.fmt.pix_mp;
+
+	pix->width = width;
+	pix->height = height;
+	pix->pixelformat = fourcc;
+	pix->num_planes = planes;
+	pix->plane_fmt[0].bytesperline = request;
+	for (int pass = 0; pass < 2; pass++) {
+		assert(!__video_try_fmt(&v, &v.active_fmt));
+		assert(pix->pixelformat == fourcc && pix->num_planes == 1);
+		assert(pix->width == width && pix->height == height);
+		assert(pix->plane_fmt[0].bytesperline == expected);
+		assert(pix->plane_fmt[0].sizeimage == expected * height);
+	}
+}
+
+static void check_raw(void)
+{
+	const u32 orders[] = { V4L2_PIX_FMT_SBGGR10P, V4L2_PIX_FMT_SGBRG10P,
+			       V4L2_PIX_FMT_SGRBG10P, V4L2_PIX_FMT_SRGGB10P };
+
+	for (unsigned i = 0; i < ARRAY_SIZE(orders); i++) {
+		u32 f = orders[i];
+
+		raw_pitch(f, 4208, 3120, true, 0, 0, 5376);
+		raw_pitch(f, 3280, 2460, true, 0, 0, 4352);
+		raw_pitch(f, 4208, 3120, true, 1, 5264, 5264);
+		raw_pitch(f, 4208, 3120, true, 1, 5376, 5376);
+		raw_pitch(f, 4208, 3120, true, 1, 5377, 5392);
+		raw_pitch(f, 4208, 3120, true, 1, UINT32_MAX, 65520);
+		raw_pitch(f, 4208, 3120, false, 0, 0, 5264);
+		for (u32 w = 4; w <= 8191; w += 4) {
+			u32 row = ALIGN(w * 5 / 4, 16);
+
+			raw_pitch(f, w, 2460, true, 0, 0, ALIGN(row, 256));
+			raw_pitch(f, w, 2460, true, 1, row, row);
+			raw_pitch(f, w, 2460, false, 0, 0, row);
+		}
+	}
+	puts("RAW10: four Bayer orders, 6148 layouts each, two negotiations passed");
+}
+
 int main(void)
 {
 	const u32 formats[] = { V4L2_PIX_FMT_NV12, V4L2_PIX_FMT_QC08C, V4L2_PIX_FMT_QC10C };
 	const u32 rear[] = { 1566720, 1634304, 2379776 };
 	const u32 front[] = { 2996352, 3162112, 4308992 };
 
+	check_raw();
 	for (int i = 0; i < 3; i++) {
 		exercise(formats[i], 1360, 768, rear[i]);
 		exercise(formats[i], 1632, 1224, front[i]);
