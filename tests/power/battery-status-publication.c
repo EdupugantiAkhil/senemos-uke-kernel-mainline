@@ -8,9 +8,19 @@
 #include <string.h>
 
 typedef uint64_t u64;
+#define NSEC_PER_SEC 1000000000ULL
+#define UEVENT_BUFFER_SIZE 2048
+struct kobj_uevent_env { int buflen; char buf[UEVENT_BUFFER_SIZE]; };
+#include "comparison.inc"
+
 struct work_struct { int unused; };
 struct delayed_work { struct work_struct work; bool queued; u64 due; };
-struct power_supply { unsigned count; int status, last_status; };
+struct power_supply {
+    unsigned count, emitted;
+    int status, last_status;
+    unsigned char property;
+    struct power_supply_refresh refresh;
+};
 struct pmic_glink_session { u64 endpoint, charger; };
 struct qcom_battmgr_uke_transaction {
     struct pmic_glink_session ready_session, request_session;
@@ -98,6 +108,8 @@ static void power_supply_changed(struct power_supply *battery)
 {
     assert(!held && battery);
     battery->count++;
+    battery->emitted++;
+    battery->refresh.len = 0;
     battery->last_status = battery->status;
 }
 
@@ -110,8 +122,16 @@ static void uke_queue_pen_event(struct qcom_battmgr *b)
 
 static void power_supply_refresh_status(struct power_supply *battery)
 {
+    struct kobj_uevent_env env = { .buflen = 3 };
+    assert(!held && battery);
+    /* A second property after a NUL exercises the binary comparison. */
+    env.buf[0] = (char)battery->status;
+    env.buf[2] = (char)battery->property;
     refreshes++;
-    power_supply_changed(battery);
+    battery->count++;
+    battery->last_status = battery->status;
+    if (!power_supply_same_status(&battery->refresh, &env, ktime_get_boottime_ns()))
+        battery->emitted++;
 }
 static void qcom_battmgr_uke_queue_protection_event(struct qcom_battmgr *b)
 {
@@ -245,6 +265,62 @@ static void test_repeated_status(void)
     printf("Generic battery status: 32 inputs, %u publications at HZ=250.\n", battery.count);
 }
 
+static void test_direct_refresh(void)
+{
+    struct power_supply battery = {};
+    struct qcom_battmgr b = {
+        .variant = QCOM_BATTMGR_UKE,
+        .service_up = true,
+        .bat_psy = &battery,
+    };
+    struct device dev = { .driver = &b };
+    const u64 interval = msecs_to_jiffies(500);
+    unsigned before = refreshes;
+
+    now_ticks = 10000;
+    for (unsigned i = 0; i < 10; ++i) {
+        run_due_work(&b, 10000 + i * interval);
+        notify(&b, NOTIF_BAT_STATUS);
+        assert(!b.battery_status_work.queued);
+        assert(battery.count == i + 1);
+    }
+    /* First notification, first refresh, and two 2-second heartbeats. */
+    printf("Unchanged status at 500 ms: %u kernel notifications, %u user events.\n",
+           battery.count, battery.emitted);
+    fflush(stdout);
+    assert(battery.emitted == 4 && refreshes == before + 9);
+
+    now_ticks += interval;
+    battery.property++;
+    notify(&b, NOTIF_BAT_STATUS);
+    assert(battery.emitted == 5);
+    now_ticks += interval;
+    battery.status++;
+    notify(&b, NOTIF_BAT_STATUS);
+    assert(battery.emitted == 6);
+    notify(&b, NOTIF_BAT_PROPERTY);
+    notify(&b, NOTIF_BAT_CHARGING_STATE);
+    notify(&b, 0x10080);
+    assert(battery.emitted == 9 && refreshes == before + 11);
+
+    now_ticks += interval;
+    notify(&b, NOTIF_BAT_STATUS);
+    assert(battery.emitted == 10);
+    notify(&b, NOTIF_BAT_STATUS);
+    assert(qcom_battmgr_suspend(&dev) == 0);
+    assert(qcom_battmgr_resume(&dev) == 0);
+    run_due_work(&b, now_ticks);
+    assert(battery.emitted == 11 && refreshes == before + 12);
+
+    now_ticks += interval;
+    notify(&b, NOTIF_BAT_STATUS);
+    assert(battery.emitted == 12);
+    qcom_battmgr_pdr_notify(&b, 0);
+    qcom_battmgr_pdr_notify(&b, SERVREG_SERVICE_STATE_UP);
+    notify(&b, NOTIF_BAT_STATUS);
+    assert(battery.emitted == 13 && refreshes == before + 13);
+}
+
 static void test_replacement(void)
 {
     struct qcom_battmgr b = { .variant = QCOM_BATTMGR_UKE };
@@ -268,6 +344,7 @@ int main(void)
 {
     test_lifecycle();
     test_repeated_status();
+    test_direct_refresh();
     test_replacement();
     puts("Battery events: immediate first, bounded trailing, exact event bypass, resume, PDR and removal passed.");
 }
