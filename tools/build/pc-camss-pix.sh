@@ -58,3 +58,16 @@ sensor="$1/drivers/media/i2c/ov13b10.c"
 "${CC:-gcc}" -std=gnu11 -O2 -Wall -Werror -UNDEBUG "${flags[@]}" \
     -I"$tmp" "$here/pc-ov13b10-timing.c" -o "$tmp/timing"
 "$tmp/timing"
+# Exercise the production EEPROM decoders, profile validation, mesh and DMI encoder.
+{
+    sed '/^#include/d' "$cam"/{camss-uke-calibration,camss-ife860-lsc,camss-ife860-lsc-mesh}.h
+    sed -n '/^#define UKE_LSC_DATA_OFFSET/,/^static_assert/p; /^static bool record_valid(/,/^}/p
+            /^static int decode_lsc(/,/^}/p; /^static int decode_wb(/,/^}/p' "$cam/camss-uke-calibration.c"
+    sed '/^#include/d' "$cam"/camss-ife860-lsc{,-mesh}.c
+    sed -n '/^#define IFE860_LSC_FRONT_PROFILE/,/^static int lsc_validate_profile(/p
+            /^static int lsc_validate_profile(/,/^}/ { /^static int lsc_validate_profile(/!p; }
+            /^static struct lsc_selection lsc_find_span(/,$p' "$cam/camss-ife860-lsc-profile.c"
+} > "$tmp/calibration.inc"
+"${CC:-gcc}" -std=gnu2x -O2 -Wall -Werror -UNDEBUG "${flags[@]}" \
+    -I"$tmp" "$here/pc-camss-calibration.c" -o "$tmp/calibration"
+"$tmp/calibration"
