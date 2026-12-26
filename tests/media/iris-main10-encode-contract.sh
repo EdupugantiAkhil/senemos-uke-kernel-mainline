@@ -13,6 +13,8 @@ cat > "$work/check.cpp" <<'CPP'
 #include <linux/videodev2.h>
 using u32=uint32_t; using u64=uint64_t; using s64=int64_t;
 #define ALIGN(n,a) (((n)+(a)-1)&~((a)-1))
+#define DIV_ROUND_UP(n,d) (((n)+(d)-1)/(d))
+#define roundup(n,d) (DIV_ROUND_UP(n,d)*(d))
 #define ARRAY_SIZE(a) (sizeof(a)/sizeof((a)[0]))
 #define BIT(n) (1ULL<<(n))
 #define PIXELS_4K 4096
@@ -78,13 +80,15 @@ static const platform_inst_caps *iris_get_inst_caps(iris_inst *,u32) {
 }
 static u32 iris_dec_bitstream_buffer_size(iris_inst *) {assert(false);return 0;}
 static u32 iris_yuv_buffer_size_qc08c(iris_inst *) {assert(false);return 0;}
-static u32 iris_yuv_buffer_size_qc10c(iris_inst *) {assert(false);return 0;}
 CPP
+sed -n '/^#define V4L2_XFER_FUNC_VIDC_HLG /p' "$iris/../../../../../include/uapi/linux/videodev2.h" >> "$work/check.cpp"
+sed -n '/^#define Y_SCANLINE_ALIGN_QC10C /p; /^#define META_/p' "$iris/iris_buffer.c" >> "$work/check.cpp"
 extract '^bool iris_fmt_is_10bit\(' "$iris/iris_utils.c"
 for fn in iris_yuv_buffer_size_nv12 iris_enc_bitstream_buffer_size; do
     extract "^static u32 $fn\\(" "$iris/iris_buffer.c"
 done
 extract '^u32 iris_yuv_buffer_size_p010\(' "$iris/iris_buffer.c"
+extract '^u32 iris_yuv_buffer_size_qc10c\(' "$iris/iris_buffer.c"
 extract '^int iris_get_buffer_size\(' "$iris/iris_buffer.c"
 # Preserve the kernel C array indexes verbatim in the C++ fixture.
 cat >> "$work/check.cpp" <<'CPP'
@@ -101,9 +105,10 @@ cat >> "$work/check.cpp" <<'CPP'
 #pragma clang diagnostic pop
 #endif
 CPP
-extract '^static bool iris_venc_p010_supported\(' "$iris/iris_venc.c"
+extract '^static bool iris_venc_main10_supported\(' "$iris/iris_venc.c"
 extract '^static bool check_format\(' "$iris/iris_venc.c"
 extract '^static u32 find_format_by_index\(' "$iris/iris_venc.c"
+extract '^int iris_venc_raw_geometry\(' "$iris/iris_venc.c"
 extract '^int iris_venc_try_fmt\(' "$iris/iris_venc.c"
 extract '^static int iris_venc_s_fmt_output\(' "$iris/iris_venc.c"
 extract '^static int iris_venc_s_fmt_input\(' "$iris/iris_venc.c"
@@ -174,6 +179,12 @@ int main() {
     inst.fw_caps[PROFILE_HEVC].value=V4L2_MPEG_VIDEO_HEVC_PROFILE_MAIN_10;
     assert(iris_venc_validate_bit_depth(&inst)==-EINVAL);
     v4l2_format request=src;request.type=output;request.fmt.pix_mp.pixelformat=V4L2_PIX_FMT_P010;
+    auto ubwc=request;ubwc.fmt.pix_mp.pixelformat=V4L2_PIX_FMT_QC10C;
+    assert(iris_venc_try_fmt(&inst,&ubwc)==0);
+    assert(ubwc.fmt.pix_mp.width==384 && ubwc.fmt.pix_mp.height==240);
+    assert(ubwc.fmt.pix_mp.plane_fmt[0].bytesperline==512);
+    assert(ubwc.fmt.pix_mp.plane_fmt[0].sizeimage==196608);
+    assert(iris_hfi_gen2_get_transfer_char(V4L2_XFER_FUNC_VIDC_HLG)==HFI_TRANSFER_BT2100_2_HLG);
     auto trial=request;
     assert(iris_venc_try_fmt(&inst,&trial)==0);
     assert(trial.fmt.pix_mp.width==384 && trial.fmt.pix_mp.height==256);

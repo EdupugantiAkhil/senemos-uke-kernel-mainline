@@ -101,10 +101,13 @@ static struct dma_fence *sync_file_get_fence(int fd)
 #define ERESTARTSYS 512
 #define max(a, b) ((a) > (b) ? (a) : (b))
 static u64 now;
+#define NSEC_PER_USEC 1000ULL
+#define NSEC_PER_MSEC 1000000ULL
 #define ktime_get_ns() now
 static struct {
 	u64 in_flight, peak_in_flight, busy_ns, busy_start;
 	u64 calls, total_ns, last_ns, max_ns, interruptions, errors;
+	u64 latency_buckets[5];
 	int last_error;
 } htp;
 #include "load.inc"
@@ -147,6 +150,18 @@ static void rpc_test(void)
 	assert(!htp.in_flight && htp.peak_in_flight == 2 && htp.busy_ns == 150000);
 	assert(htp.calls == 20000 && htp.total_ns == 230000 && htp.interruptions == 10000);
 	assert(htp.errors == 5000 && htp.last_error == -EIO);
+	assert(htp.latency_buckets[0] == htp.calls);
+	const u64 edges[] = { 100000, 1000000, 10000000, 100000000 };
+	for (unsigned int i = 0; i < ARRAY_SIZE(edges); i++) {
+		assert(uke_rpc_bucket(edges[i] - 1) == i);
+		uke_fw_fastrpc_begin();
+		now += edges[i];
+		uke_fw_fastrpc_invoke(edges[i], i % 2 ? -EIO : 0);
+		assert(htp.latency_buckets[i + 1] == 1);
+	}
+	assert(uke_rpc_bucket(UINT64_MAX) == 4);
+	assert(htp.calls == 20004 && htp.errors == 5002 && !htp.in_flight);
+	assert(htp.busy_ns == 111250000 && htp.total_ns == 111330000);
 }
 
 struct test_data { u32 size, data[256]; };

@@ -108,7 +108,7 @@ int main(void)
 C
 } > "$work/test.c"
 
-"$CC" -std=c11 -Wall -Wextra -Werror -fsanitize=undefined \
+"${CC:-gcc}" -std=c11 -Wall -Wextra -Werror -fsanitize=undefined \
     -fno-sanitize-recover=all "$work/test.c" -o "$work/test"
 "$work/test"
 printf 'CWB retains a dedicated 3D merge and leaves DSC ownership with scanout.\n'

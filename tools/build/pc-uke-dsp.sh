@@ -15,7 +15,7 @@ sed '/^#include/d' "$ssc/uke-ssc-protocol.h" "$ssc/uke-ssc-protocol.c" > "$tmp/s
 sed '/^#include/d' "$q/uke-voice.h" > "$tmp/voice.inc"
 sed -n '/^static int fastrpc_wait_input(/,/^}/p' "$rpc" > "$tmp/fence.inc"
 sed -n '/^static void apm_populate_module_list_obj(/,/^}/p' "$q/audioreach.c" > "$tmp/decoder.inc"
-sed -n '/^void uke_fw_fastrpc_begin(/,/^}/p; /^void uke_fw_fastrpc_invoke(/,/^}/p' \
+sed -n '/^void uke_fw_fastrpc_begin(/,/^}/p; /^static unsigned int uke_rpc_bucket(/,/^}/p; /^void uke_fw_fastrpc_invoke(/,/^}/p' \
     "$tree/arch/arm64/kernel/uke-firmware.c" > "$tmp/load.inc"
 sed -n '/^#define MODULE_ID_/p; /^#define AR_MAX_MOD_LINKS/p' "$q/audioreach.h" > "$tmp/modules.inc"
 rustc --edition=2021 --crate-type staticlib -C opt-level=2 -C panic=abort \

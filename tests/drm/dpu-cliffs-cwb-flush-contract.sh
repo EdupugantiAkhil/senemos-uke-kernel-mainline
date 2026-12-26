@@ -32,6 +32,7 @@ struct dpu_hw_blk_reg_map {
 struct dpu_hw_intf_cfg {
     int merge_3d, intf, wb, cdm;
     u32 dsc, cwb;
+    bool dnsc_update;
 };
 struct dpu_hw_ctl {
     struct dpu_hw_blk_reg_map hw;
@@ -80,6 +81,7 @@ C
                            $2 == "CTL_FLUSH" || $2 ~ /^[A-Z0-9_]+_IDX$/) {print}' "$dpu/dpu_hw_ctl.c"
     sed -n '/^static inline void dpu_hw_ctl_clear_pending_flush(/,/^}/p;
             /^static inline void dpu_hw_ctl_trigger_flush_v1(/,/^}/p' "$dpu/dpu_hw_ctl.c"
+    sed -n '/^#define WB_DNSC_MASK /p' "$dpu/dpu_hw_ctl.c"
     sed -n '/^static int dpu_hw_ctl_reset_intf_cfg_v1(/,/^}/p' "$dpu/dpu_hw_ctl.c"
     cat <<'C'
 int main(void)
@@ -143,7 +145,7 @@ int main(void)
 C
 } > "$work/test.c"
 
-"$CC" -std=c11 -Wall -Wextra -Werror -fsanitize=undefined \
+"${CC:-gcc}" -std=c11 -Wall -Wextra -Werror -fsanitize=undefined \
     -fno-sanitize-recover=all "$work/test.c" -o "$work/test"
 "$work/test"
 
