@@ -76,7 +76,13 @@ if [[ ${1:-} == --compare && $# == 3 ]]; then
     check_frames "$2" "$3"
     exit
 fi
-[[ $# == 1 && $1 == "$(uname -r)" && $EUID != 0 ]] || exit 64
+[[ $# -ge 1 && $# -le 2 && $1 == "$(uname -r)" && $EUID != 0 ]] || exit 64
+mode=${2-fhd}
+case $mode in
+    fhd) geometry=width=1920,height=1080; rate=120 ;;
+    uhd) geometry=width=3840,height=2160; rate=60 ;;
+    *) exit 64 ;;
+esac
 grep -Fxqz xiaomi,uke /proc/device-tree/compatible
 grep -Fxqz qcom,sm7675 /proc/device-tree/compatible
 command -v fuser >/dev/null
@@ -89,11 +95,24 @@ sample=(videoscale ! video/x-raw,format=NV12,width=192,height=108 ! filesink syn
 for codec in h264 h265; do
     enc=$(find_factory encoder enc "$codec")
     dec=$(find_factory decoder dec "$codec")
-    echo "$codec $enc $dec"
-    timeout -k 3 30 gst-launch-1.0 -q videotestsrc pattern=ball motion=sweep foreground-color=0xffffc020 background-color=0xff12192b num-buffers="$frames" \
-        ! video/x-raw,format=NV12,width=1920,height=1080,framerate=120/1 ! tee name=t \
-        t. ! "${branch[@]}" ! "${sample[@]}" location="$work/ref" \
-        t. ! "${branch[@]}" ! "$enc" ! "${codec}parse" ! "$dec" \
-        ! video/x-raw,format=NV12,width=1920,height=1080 ! "${sample[@]}" location="$work/out"
+    echo "$codec $enc $dec $geometry rate=$rate"
+    source=(videotestsrc pattern=ball motion=sweep foreground-color=0xffffc020 background-color=0xff12192b
+        num-buffers="$frames" ! "video/x-raw,format=NV12,$geometry,framerate=$rate/1" ! tee name=t
+        t. ! "${branch[@]}" ! "${sample[@]}" location="$work/ref" t. ! "${branch[@]}")
+    output=("$dec" ! "video/x-raw,format=NV12,$geometry" ! "${sample[@]}" location="$work/out")
+    if [[ $mode == fhd ]]; then
+        timeout -k 3 30 gst-launch-1.0 -q "${source[@]}" ! "$enc" ! "${codec}parse" ! "${output[@]}"
+    else
+        # A 3840x2160 pair at 60 fps exceeds the shared SM7675 macroblock budget.
+        # Finish encoding and release the session before opening the decoder.
+        (( $(awk '/MemAvailable:/ {print $2}' /proc/meminfo)>2097152 ))
+        (( $(df -B1 --output=avail "$work" | tail -1)>268435456 ))
+        timeout -k 3 40 gst-launch-1.0 -q "${source[@]}" ! "$enc" \
+            extra-controls='controls,video_bitrate=(int)18000000,video_peak_bitrate=(int)28000000,video_b_frames=(int)0' \
+            ! "${codec}parse" ! "video/x-$codec,stream-format=byte-stream,alignment=au" \
+            ! filesink sync=false location="$work/stream"
+        [[ -s $work/stream && $(find_factory decoder dec "$codec") == "$dec" ]]
+        timeout -k 3 40 gst-launch-1.0 -q filesrc location="$work/stream" ! "${codec}parse" ! "${output[@]}"
+    fi
     check_frames "$work/ref" "$work/out"
 done
