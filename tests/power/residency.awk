@@ -7,12 +7,15 @@ function uint(s) {
 BEGIN { FS=OFS="\t"; split("aosd cxsd adsp cdsp wpss", names, " ") }
 FNR==1 {
     sample++
-    if (NF!=6 || $1!="uke-v1" || $2 !~ /^[0-9a-f]+$/ || length($2)!=64 ||
-        $3 !~ /^7[.]3[.]8-[0-9]+-unstable$/ || $4 !~ /^[0-9]+[.][0-9][0-9]$/ ||
+    if (NF!=6 || $1 !~ /^uke-v[12]$/ || $2 !~ /^[0-9a-f]+$/ || length($2)!=64 ||
+        $3 !~ /^7[.][34][.][0-9]+-[1-9][0-9]*-(unstable|senemos|senemos-development)$/ || $4 !~ /^[0-9]+[.][0-9][0-9]$/ ||
         !uint($5) || !uint($6)) invalid()
-    if (sample==1) { boot=$2; kernel=$3; start=$4; ok=$5; fail=$6 }
+    if (sample==1) {
+        format=$1
+        if (format=="uke-v2") split("aosd cxsd adsp cdsp wpss apss ddr", names, " ")
+        boot=$2; kernel=$3; start=$4; ok=$5; fail=$6 }
     else {
-        if (sample!=2 || "x"$2!="x"boot || kernel!=$3 || $4<=start ||
+        if (sample!=2 || $1!=format || "x"$2!="x"boot || kernel!=$3 || $4<=start ||
             $5<ok || $6<fail) invalid()
         elapsed=$4-start; resumed=$5-ok; failed=$6-fail
     }
@@ -20,7 +23,8 @@ FNR==1 {
 }
 {
     cpu=($1 ~ /^cpu[0-7][.][0-9]+[.][A-Za-z0-9_-]+$/)
-    if (NF!=3 || (!cpu && $1 !~ /^(aosd|cxsd|adsp|cdsp|wpss)$/)) invalid()
+    if (NF!=3 || (!cpu && $1 !~ /^(aosd|cxsd|adsp|cdsp|wpss)$/ &&
+        (format!="uke-v2" || $1 !~ /^(apss|ddr)$/))) invalid()
     if (cpu) {
         split($1,fields,"[.]")
         if (state[sample,fields[1],fields[2]]++) invalid()
@@ -38,6 +42,7 @@ FNR==1 {
         } else {
             if ($2<count[$1] || $3<duration[$1]) invalid()
             dc=$2-count[$1]; dt=$3-duration[$1]
+            progress[$1]=(dc && dt) ? "advanced" : ((dc || dt) ? "partial" : "stationary")
             result[$1]=sprintf("%.0f\t%.0f\t%s",dc,dt,cpu?"us":"ticks")
         }
     }
@@ -48,5 +53,12 @@ END {
     for (i in names) if (!found[2,names[i]]) exit 2
     printf "elapsed_s\t%.2f\tresumed\t%d\tfailed\t%d\n",elapsed,resumed,failed
     for (i=1;i<=n;i++) print order[i],result[order[i]]
+    if (format=="uke-v2" && mode=="suspend" && resumed && !failed) {
+        split("apss ddr aosd cxsd", comparison, " ")
+        for (i=1;i<=4;i++) {
+            key=comparison[i]
+            print "suspend_counter",key,(key in progress ? progress[key] : "unavailable")
+        }
+    }
     if (failed || (mode=="suspend" && !resumed)) exit 1
 }

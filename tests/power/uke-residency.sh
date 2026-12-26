@@ -19,7 +19,7 @@ counters() {
         printf 'cpu%s.%s.%s\t%s\t%s\n' "$cpu" "$id" "$name" "$count" "$time"
     done
     # Only pre-existing read-only statistics. Never read drvs_ddr_votes.
-    for name in aosd cxsd adsp cdsp wpss; do
+    for name in aosd cxsd adsp cdsp wpss apss ddr; do
         f=/sys/kernel/debug/qcom_stats/$name
         if [[ -r $f ]] && stats=$(cat "$f"); then
             if [[ -n $stats ]]; then
@@ -56,7 +56,7 @@ capture() {
     rows=$(counters)
     [[ $attempts == "$(< /sys/power/suspend_stats/success)" ]]
     [[ $fails == "$(< /sys/power/suspend_stats/fail)" ]]
-    printf 'uke-v1\t%s\t%s\t%s\t%s\t%s\n%s\n' "${boot%% *}" "$(uname -r)" \
+    printf 'uke-v2\t%s\t%s\t%s\t%s\t%s\n%s\n' "${boot%% *}" "$(uname -r)" \
         "$start" "$attempts" "$fails" "$rows"
 }
 

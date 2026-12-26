@@ -149,6 +149,49 @@ static bool camera_engines(const void *fdt)
 	return true;
 }
 
+/* SFE shares the live IFE context. CRE needs a distinct, idle SID. */
+static bool camera_sfe_cre(const void *fdt)
+{
+	const char *path[] = { SFE0, SFE1, CRE };
+	static const u32 rates[][6] = {
+		{ 326000000, 466000000, 594000000, 675000000, 785000000, 785000000 },
+		{ 133333333, 200000000, 400000000, 480000000, 600000000, 600000000 },
+	};
+	int ife = fdt_path_offset(fdt, CONTEXT "ife");
+	int cre = fdt_path_offset(fdt, CONTEXT "cre");
+	int io = fdt_path_offset(fdt, CONTEXT "cre/iova-mem-map/iova-mem-region-io");
+	u32 smmu = uke_camss_provider(fdt, "/soc/apps-smmu@15000000",
+				     "qcom,sm7675-boot-smmu", "#iommu-cells", 2);
+	fdt32_t sid[] = { cpu_to_fdt32(smmu), cpu_to_fdt32(0x18e0), 0 };
+	fdt32_t pool[] = { 0, cpu_to_fdt32(0x100000), cpu_to_fdt32(15), cpu_to_fdt32(0xffe00000) };
+	fdt32_t length[] = { 0, cpu_to_fdt32(0xffe00000) };
+
+	for (unsigned i = 0; i < ARRAY_SIZE(path); i++) {
+		int node = fdt_path_offset(fdt, path[i]);
+		fdt32_t clocks[24] = { 0 };
+
+		for (unsigned j = 0; j < 6; j++)
+			clocks[4 * j + 1] = cpu_to_fdt32(rates[i == 2][j]);
+		if (!BYTES(node, "clock-rates", clocks) ||
+		    !BYTES(node, "clock-cntl-level", "lowsvsd1\0lowsvs\0svs\0svs_l1\0nominal\0turbo") ||
+		    (i < 2 && !uke_front_u32(fdt, node, "rt-wrapper-base", 0x62000)))
+			return false;
+	}
+
+	/* CRE's 36-bit pool does not extend its 32-bit IO window. */
+	return smmu && uke_camss_smmu(fdt, fdt_node_offset_by_phandle(fdt, smmu), smmu) &&
+	       BYTES(ife, "cam-smmu-label", "ife\0sfe") &&
+	       uke_front_bytes(fdt, ife, "multiple-client-devices", "", 0) &&
+	       uke_front_disabled(fdt, cre) && BYTES(cre, "cam-smmu-label", "cre") &&
+	       BYTES(cre, "compatible", "qcom,msm-cam-smmu-cb") &&
+	       BYTES(cre, "iommus", sid) && uke_camss_sid_unclaimed(fdt, smmu, 0x18e0, 0) &&
+	       uke_front_bytes(fdt, cre, "dma-coherent", "", 0) &&
+	       BYTES(cre, "qcom,iommu-dma-addr-pool", pool) &&
+	       uke_camss_available(fdt, io) && uke_front_u32(fdt, io, "iova-region-id", 3) &&
+	       BYTES(io, "iova-region-name", "io") && BYTES(io, "iova-region-len", length) &&
+	       uke_front_bytes(fdt, io, "iova-region-start", pool, 8);
+}
+
 static bool camera_isp_memory(const void *fdt)
 {
 	int node = fdt_path_offset(fdt, ICP);
@@ -378,6 +421,8 @@ static const char *camera_check(const void *fdt)
 {
 	bool jpeg = false, icp = false;
 
+	if (!camera_sfe_cre(fdt))
+		return "SFE or CRE clock and SMMU resources";
 	if (!camera_engine_ids(fdt))
 		return "camera engine revision or port";
 	if (!camera_engines(fdt))
@@ -426,6 +471,13 @@ static void check_camera_resources(const void *fdt)
 		{ CPAS_PORT "0-rd-wr-sum" AXI, "interconnects" },
 		{ CPAS_PORT "1-rd-wr-sum" AXI, "interconnects" },
 		{ SFE0, "sfe0-supply" }, { SFE1, "sfe1-supply" }, { SFE1, "cell-index" },
+		{ SFE0, "clock-rates" }, { SFE1, "clock-rates" }, { CRE, "clock-rates" },
+		{ SFE0, "rt-wrapper-base" }, { SFE1, "rt-wrapper-base" }, { CRE, "clock-cntl-level" },
+		{ CONTEXT "ife", "cam-smmu-label" }, { CONTEXT "ife", "multiple-client-devices" },
+		{ CONTEXT "cre", "iommus" }, { CONTEXT "cre", "cam-smmu-label" },
+		{ CONTEXT "cre", "dma-coherent" }, { CONTEXT "cre", "qcom,iommu-dma-addr-pool" },
+		{ CONTEXT "cre/iova-mem-map/iova-mem-region-io", "iova-region-len" },
+		{ CONTEXT "cre/iova-mem-map/iova-mem-region-io", "iova-region-start" },
 		{ SFE0, "interrupts" }, { SFE1, "interrupts" }, { CRE, "interrupts" },
 		{ CRE, "reg" }, { CRE, "gdsc-supply" }, { "/soc/qcom,cam-cre", "num-cre" },
 		{ "/soc/qcom,cam-icp", "synx_signaling_en" },
