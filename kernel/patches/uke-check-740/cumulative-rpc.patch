@@ -1,0 +1,93 @@
+--- a/fixture.h
++++ b/fixture.h
+@@ -23,7 +23,14 @@
+ };
+ struct rpmsg_device { struct device dev; };
+ struct fastrpc_soc_data { bool poll_mode_supported; };
+-struct fastrpc_device { int miscdev; bool secure; struct fastrpc_channel_ctx *cctx; };
++struct fake_misc { int this_device; };
++static int channels, sessions;
++#define IS_ENABLED(x) 1
++#define of_machine_is_compatible(name) (!strcmp(name,"xiaomi,uke") || !strcmp(name,"qcom,sm7675"))
++#define device_iommu_mapped(dev) true
++#define uke_fw_fastrpc_session(on,mapped) do { assert((on) && (mapped)); ++sessions; } while (0)
++#define uke_fw_fastrpc_channel(dev,on) do { assert((dev) == 1); channels += (on) ? 1 : -1; assert(channels == (int)(on)); } while (0)
++struct fastrpc_device { struct fake_misc miscdev; bool secure; struct fastrpc_channel_ctx *cctx; };
+ struct fastrpc_buf { int node; };
+ struct qcom_scm_vmperm { int vmid, perm; };
+ struct fastrpc_channel_ctx {
+@@ -39,7 +46,7 @@
+ struct fastrpc_user {
+ 	int lock, mutex, pending, interrupted, maps, mmaps, user, refcount;
+ 	struct fastrpc_channel_ctx *cctx;
+-	bool is_secure_dev;
++	bool is_secure_dev, uke_observe;
+ 	void *sctx;
+ };
+ 
+@@ -119,8 +126,8 @@
+ 	++attempts;
+ 	if ((attempts == 1 && fail == NODE1) || (attempts == 2 && fail == NODE2))
+ 		return -EEXIST;
+-	assert(!node->miscdev);
+-	node->miscdev = 1;
++	assert(!node->miscdev.this_device);
++	node->miscdev.this_device = 1;
+ 	node->secure = sec;
+ 	node->cctx = c;
+ 	registered++;
+@@ -132,14 +139,14 @@
+ 	assert(file.private_data == node && c->refcount == 1);
+ 	return 0;
+ }
+-static void misc_deregister(int *n)
++static void misc_deregister(struct fake_misc *n)
+ {
+ 	struct fastrpc_device *node = n == &nodes[1].miscdev ? &nodes[1] : &nodes[0];
+ 	struct file file = {.private_data = node};
+ 
+-	assert(*n == 1 && registered > 0 && node->cctx->rpdev);
++	assert(n->this_device == 1 && registered > 0 && node->cctx->rpdev);
+ 	assert(fastrpc_device_open(NULL, &file) == -ENODEV);
+-	*n = 0;
++	n->this_device = 0;
+ 	registered--;
+ }
+ static int fastrpc_init_reserved_mem(struct fastrpc_channel_ctx *c, struct device *d, int id)
+--- a/tests.inc
++++ b/tests.inc
+@@ -8,6 +8,7 @@
+ 	int count = test_domain >= CDSP_DOMAIN_ID ? 2 : 1;
+ 	int ret;
+ 
++	assert(!channels); sessions = 0;
+ 	heap_attempts = attempts = 0;
+ 	assert(!registered && !children);
+ 	ret = fastrpc_rpmsg_probe(&rp);
+@@ -21,21 +22,24 @@
+ 	c = rp.dev.data;
+ 	assert(c->info_lock && c->accepting_users && c->secure == test_secure);
+ 	assert(registered == count && children == 1);
++	assert(channels == (test_domain == CDSP_DOMAIN_ID));
+ 	for (int i = 0; i < 2; i++) {
+ 		struct file file = {.private_data = &nodes[i]};
+ 		struct fastrpc_user *user;
+ 
+-		assert(nodes[i].miscdev == (count == 2 || i == test_secure));
+-		if (!nodes[i].miscdev)
++		assert(nodes[i].miscdev.this_device == (count == 2 || i == test_secure));
++		if (!nodes[i].miscdev.this_device)
+ 			continue;
+ 		assert(!fastrpc_device_open(NULL, &file));
+ 		user = file.private_data;
+ 		assert(user->interrupted && user->pending);
++		assert(user->uke_observe == (test_domain == CDSP_DOMAIN_ID && !i));
+ 		assert(user->cctx == c && user->is_secure_dev == i && c->refcount == 2);
+ 		fastrpc_channel_ctx_put(c);
+ 		free(user);
+ 	}
+ 	fastrpc_rpmsg_remove(&rp);
++	assert(!channels && sessions == (test_domain == CDSP_DOMAIN_ID));
+ 	assert(!c->rpdev && !registered && !children && !c->refcount);
+ 	free(c);
+ }
