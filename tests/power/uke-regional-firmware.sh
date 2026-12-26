@@ -9,6 +9,7 @@ trap 'find "$work" -depth -delete' EXIT
 {
 cat <<'C'
 #include <assert.h>
+#include "uke-pen-state.h"
 #include <stdint.h>
 #include <stdbool.h>
 #include <stdio.h>
@@ -34,6 +35,13 @@ sed -n '/^enum uke_xm_status_property {/,/^};/p
 cat <<'C'
 int main(void)
 {
+    for (unsigned h3=0; h3<4; ++h3) for (unsigned h4=0; h4<4; ++h4)
+        for (unsigned mode=0; mode<256; ++mode) for (unsigned fault=0; fault<4; ++fault) {
+            enum uke_pen_state expected = h3>1 || h4>1 || fault>1 ? UKE_PEN_UNKNOWN :
+                fault ? UKE_PEN_REALIGN : h3 && h4 ? UKE_PEN_AWAY :
+                mode==2 || mode==4 ? UKE_PEN_LINK : UKE_PEN_SEATED;
+            assert(uke_pen_decode(h3,h4,mode,fault)==expected);
+        }
     static const unsigned int old[] = {241,242,244,258,259,260,266};
     static const unsigned int recent[] = {242,243,245,259,260,261,267};
     static const int kinds[] = {
@@ -64,6 +72,7 @@ int main(void)
             { UKE_OBSERVE_XM_AFP_TEMPERATURE, { { 125 }, { 125 } } },
             { UKE_OBSERVE_XM_PEN_HALL, { { 100, 101, 102, 103, 104, 105 }, { 100, 101, 102, 103, 104, 105 } } },
             { UKE_OBSERVE_XM_PEN_TX, { { 97, 98, 99, 106, 107 }, { 97, 98, 99, 106, 107 } } },
+            { UKE_OBSERVE_XM_PEN_EVENT, { { 100, 101, 72, 107, 99 }, { 100, 101, 72, 107, 99 } } },
             { UKE_OBSERVE_XM_EMERGENCY, { { -1 }, { 208 } } },
             { UKE_OBSERVE_XM_SPEC_ENABLE, { { -1 }, { 277 } } },
             { UKE_OBSERVE_XM_PACK_VENDOR, { { -1 }, { 279 } } },
@@ -90,6 +99,7 @@ int main(void)
             }
         }
         uke_focus_pen_304_observe = false;
+        assert(!uke_snapshot_valid(UKE_OBSERVE_XM_PEN_EVENT, i, 0x50, 72));
         assert(!uke_snapshot_valid(UKE_OBSERVE_XM_PEN_TX, i, 0x50, 99));
         assert(!uke_snapshot_valid(UKE_OBSERVE_XM_PEN_HALL, i, 0x50, 101));
         uke_focus_pen_304_observe = true;
@@ -124,6 +134,6 @@ int main(void)
 }
 C
 } > "$work/test.c"
-"${CC:-gcc}" -std=gnu11 -O2 -Wall -Wextra -Werror -fsanitize=undefined \
+"${CC:-gcc}" -I"$(dirname "$b")" -std=gnu11 -O2 -Wall -Wextra -Werror -fsanitize=undefined \
     -fno-sanitize-recover=all -o "$work/test" "$work/test.c"
 "$work/test"
