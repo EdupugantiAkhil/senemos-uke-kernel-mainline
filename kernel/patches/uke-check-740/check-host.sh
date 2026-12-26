@@ -11,11 +11,20 @@ trap 'rm -rf -- "$tmp"' EXIT
 (cd "$assets"; sha256sum --strict -c "$here/fixtures.sha256")
 bash "$here/check-lifecycle.sh" "$kernel"
 cumulative=0
+synx=0
 for name in io gem; do
     layer="$here/../uke-$name-740"
     if [[ $name == io ]] &&
        grep -q "^#define FASTRPC_IOCTL_INVOKE_COMPLETE" "$kernel/include/uapi/misc/fastrpc.h"; then
-        (cd "$kernel"; sha256sum --strict -c "$here/cumulative-io.sha256")
+        manifest=cumulative-io.sha256
+        if grep -q "^#define FASTRPC_IOCTL_INVOKE_ASYNC" "$kernel/include/uapi/misc/fastrpc.h"; then
+            manifest=synx.sha256
+            synx=1
+        fi
+        (cd "$kernel"; sha256sum --strict -c "$here/$manifest")
+        if ((synx)); then
+            bash "$here/check-synx.sh" "$kernel"
+        fi
         mkdir "$tmp/io"
         cp "$layer"/{pc-camera.c,pc-rpc.c,check.sh} "$tmp/io/"
         layer="$tmp/io"
@@ -31,6 +40,7 @@ tar -xJf "$assets/uke-fastrpc-controllers-738.tar.xz" uke-fastrpc-ready-738
 (cd uke-fastrpc-ready-738
  git apply --whitespace=error "$here/fixture.patch"
  if ((cumulative)); then git apply --whitespace=error "$here/cumulative-rpc.patch"; fi
+ if ((synx)); then git apply --whitespace=error "$here/synx-rpc.patch"; fi
  bash test-ready.sh "$kernel")
 tar -xJf "$assets/uke-oss-runtime-738.tar.xz" uke-oss-runtime-738/gem.{h,inc} uke-oss-runtime-738/gem-summary.c
 cd uke-oss-runtime-738

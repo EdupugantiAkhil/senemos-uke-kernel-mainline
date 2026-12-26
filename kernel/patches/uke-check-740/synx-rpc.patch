@@ -1,0 +1,21 @@
+--- a/fixture.h
++++ b/fixture.h
+@@ -34,7 +34,7 @@
+ struct fastrpc_buf { int node; };
+ struct qcom_scm_vmperm { int vmid, perm; };
+ struct fastrpc_channel_ctx {
+-	int info_lock;
++	int info_lock, synx_gate;
+ 	struct rpmsg_device *rpdev;
+ 	struct fastrpc_device *fdevice, *secure_fdevice;
+ 	struct { int vmid, perm; } vmperms[4];
+@@ -77,6 +77,9 @@
+ #define spin_lock_irqsave(x, flags) do { assert(*(x)); (flags) = 1; } while (0)
+ #define spin_unlock_irqrestore(x, flags) assert((flags) == 1)
+ #define mutex_init(x) (*(x) = 1)
++#define init_rwsem(x) (*(x) = 1)
++#define down_write(x) do { assert(*(x) == 1); *(x) = 2; } while (0)
++#define up_write(x) do { assert(*(x) == 2); *(x) = 1; } while (0)
+ #define mutex_destroy(x) (*(x) = 0)
+ #define INIT_LIST_HEAD(x) (*(x) = 1)
+ #define idr_init(x) (*(x) = 1)
