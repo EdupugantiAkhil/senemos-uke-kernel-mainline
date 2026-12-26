@@ -36,3 +36,38 @@ installable releases.
 
 No automatic submissions, installation, cable manipulation, camera capture,
 power transitions or changes to device policy are part of these checks.
+
+## Application devices on Uke 7.4
+
+Run `tools/build/prepare-uke-appnodes.sh TREE SEED NEW_CONFIG` in the ARM64
+build environment to merge the application fragment into an existing 7.4
+seed. Use the Linux source with v4l2loopback included. Run
+`check-appnodes.sh CONFIG` on the resolved configuration and
+`check-pack-maker.sh TREE` on the matching battery driver.
+
+`check-vm.sh DEVELOPMENT_OUTPUT --appnodes` extends the isolated guest with
+a virtual xHCI controller, serial adapter and read-only optical media.
+It checks module aliases, device lifetime, frame transfer, NT semaphores,
+memory sharing, PPP creation and opening the ublk control device. The
+guest has no network or physical USB passthrough.
+
+`check-device.sh RELEASE BOOT appnodes` uses the same lab prerequisites
+as the other device checks. It inspects installed module metadata, IIO
+labels, public system identity and cache fields. It requests a single
+privileged read of the existing OEM vendor group to compare the battery
+pack name with the standard manufacturer property. Unsupported firmware
+or an unrecognized reply leaves the check incomplete. Do not run this
+diagnostic while another test owns the device.
+
+### Consumer interfaces
+
+* NT synchronization, UDMABUF, generic PPP and ublk control are built in.
+  USB serial, mobile broadband, printer, optical and MIDI drivers use
+  hardware matching. The SCSI generic interface follows the SCSI device.
+* For a virtual camera, an administrator can load
+  `modprobe v4l2loopback exclusive_caps=1`. Start the producer before
+  listing capture devices. VKMS and usbmon are also explicit-load modules.
+  Discover the device by subsystem and capabilities. Numeric indices vary.
+* The accelerator class supports compatible QAIC PCIe cards. The onboard
+  Hexagon path uses FastRPC. Gunyah requires a registered resource manager.
+  Retain distro device permissions and application sandbox policy.

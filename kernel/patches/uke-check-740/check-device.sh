@@ -23,6 +23,61 @@ for t in /sys/class/thermal/thermal_zone*/type;do if grep -qE '^(gpu|cpu|camera)
 ulimit -c 0
 [[ $(cat /proc/sys/kernel/tainted) == 4 ]]
 start=$(date +%s)
+test_appnodes() {
+    local path raw maker name expected observed count=0
+    local -a values
+    local dmi=/sys/class/dmi/id fw=/sys/firmware/uke
+    for path in ntsync udmabuf ublk-control ppp; do
+        test -c "/dev/$path"
+    done
+    for name in ch341 pl2303 cdc_wdm cdc_mbim qmi_wwan usblp sr_mod usbmon \
+                snd_usb_audio snd_seq_ump_client qaic vkms v4l2loopback uvcvideo; do
+        test -n "$(modinfo -F signer "$name")"
+        [[ $(modinfo -F vermagic "$name") == "$release "* ]]
+    done
+    test "$(cat "$fw/identity_status")" = valid
+    for name in product_name product_sku product_family; do
+        cmp "$fw/$name" "$dmi/$name"
+    done
+    cmp "$fw/product_vendor" "$dmi/sys_vendor"
+    test "$(cat "$dmi/chassis_type")" = 30
+    for path in /sys/bus/iio/devices/iio:device*/name; do
+        name=$(cat "$path")
+        [[ $name == uke-ssc-* ]] || continue
+        test "$(cat "${path%/*}/label")" = "${name#uke-ssc-}"
+        count=$((count+1))
+    done
+    ((count > 0))
+    case $(cat "$fw/virtualization/gunyah_available") in
+        1) test -c /dev/gunyah && test "$(stat -c %a /dev/gunyah)" = 600 || return 1 ;;
+        0) test ! -e /dev/gunyah; echo "Gunyah unavailable" ;;
+        *) return 1 ;;
+    esac
+    for path in /sys/devices/system/cpu/cpu[0-9]*/cache/index*; do
+        for name in size coherency_line_size number_of_sets ways_of_associativity; do
+            if [[ -e $path/$name ]]; then
+                grep -Eq '^[1-9][0-9]*[KMG]?$' "$path/$name"
+            else
+                printf 'Unavailable %s/%s\n' "$path" "$name"
+            fi
+        done
+    done
+    # One privileged, profile-gated, read-only observation. Never log raw IDs.
+    local -a files=(/sys/bus/auxiliary/devices/pmic_glink.power-supply.*/uke_oem_vendors_raw)
+    (("${#files[@]}" == 1))
+    raw=$(cat "${files[0]}")
+    read -ra values <<<"$raw"
+    [[ ${#values[@]} == 10 && ${values[0]} == 1 ]]
+    case ${values[9]} in
+        0) expected=BYD ;; 1) expected=COSLIGHT ;; 2) expected=SUNWODA ;;
+        3) expected=NVT ;; 4) expected=SCUD ;; 5) expected=TWS ;; 7) expected=DESAY ;;
+        *) echo "Unmapped battery pack" >&2; return 1 ;;
+    esac
+    maker=/sys/class/power_supply/qcom-battmgr-bat/manufacturer
+    observed=$(cat "$maker")
+    test "$observed" = "$expected"
+    printf 'App interface checks passed, %d SSC labels\n' "$count"
+}
 after() {
     local alerts
     alerts=$(journalctl -b -k --since="@$start" -o cat --no-pager |
@@ -112,6 +167,7 @@ run() {
     after
 }
 case "$3" in
+    appnodes) test_appnodes ;;
     ssc) test_ssc ;;
     display) test_display ;;
     media|interop)

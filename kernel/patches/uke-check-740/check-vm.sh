@@ -2,6 +2,13 @@
 # SPDX-License-Identifier: GPL-2.0-only
 set -euo pipefail
 umask 077
+here=$(cd "$(dirname "$0")" && pwd)
+appnodes=0
+case ${2:-} in
+    --appnodes) appnodes=1 ;;
+    "") ;;
+    *) exit 2 ;;
+esac
 image_dir=$(realpath -e "$1")
 release=$(<"$image_dir/kernel.release")
 [[ $release =~ ^7\.4\.[0-9]+-uke-local$ ]]
@@ -38,6 +45,37 @@ need_module() {
 }
 need_module msm
 for item in qcom_stats llcc-qcom qcom-sm7675-llcc-pmu ufs-qcom phy-qcom-qmp-ufs dispcc-sm8550 snd-compress snd-soc-hdmi-codec q6apm-dai q6apm-lpass-dais q6prm q6prm-clocks snd-soc-qcom-sdw snd-soc-lpass-rx-macro snd-soc-lpass-wsa-macro snd-soc-lpass-tx-macro snd-soc-lpass-va-macro fastrpc i2c-qcom-cci i2c-qcom-geni ir-spi phy-qcom-qmp-combo typec_ucsi ucsi_glink wcd939x-uke-typec snd-soc-wcd939x-sdw pinctrl-lpass-lpi pinctrl-palawan-lpass-lpi soundwire-qcom uke-audio-card qcom-iris sm7675-eva snd-q6apm hci_uart qcom_q6v5_pas;do need_module "$item";done
+extra=()
+if ((appnodes)); then
+    for item in ch341 pl2303 ftdi_sio cp210x cdc_wdm cdc_mbim qmi_wwan usblp \
+        snd_usb_audio snd_seq_ump_client sr_mod usbmon vkms qaic v4l2loopback uvcvideo \
+        ppp_async ppp_synctty ppp_deflate bsd_comp pppoe l2tp_ppp uke_ssc qcom_battmgr; do
+        need_module "$item"
+    done
+    cp "$here/vm-appnodes.c" .
+    bash "$here/check-appnodes.sh" "$image_dir/config"
+    check_alias() {
+        modinfo -F alias "root/$1.ko" | grep -E "$2" > /dev/null ||
+            { echo "Missing alias for $1" >&2; exit 1; }
+    }
+    check_alias ch341 '^usb:v1A86p7523'
+    check_alias pl2303 '^usb:v067Bp2303'
+    check_alias cdc_wdm '^usb:.*ic02isc09'
+    check_alias cdc_mbim '^usb:.*ic02isc0E'
+    check_alias qmi_wwan '^usb:'
+    check_alias usblp '^usb:'
+    check_alias sr_mod '^scsi:t-0x05'
+    check_alias qaic '^pci:v000017CB'
+    check_alias snd_usb_audio '^usb:'
+    check_alias uvcvideo '^usb:'
+    echo "PASS hotplug aliases"
+    mkdir -p root/dev
+    truncate -s 2M cd.raw
+    extra=(-device qemu-xhci,id=xhci -chardev null,id=serialtest
+           -device usb-serial,id=adapter,chardev=serialtest,always-plugged=on
+           -drive if=none,media=cdrom,id=cd,format=raw,file=cd.raw,readonly=on
+           -device usb-storage,drive=cd -qmp stdio)
+fi
 wc -l modules.inc
 cat > init.c <<'C'
 #define _GNU_SOURCE
@@ -52,6 +90,10 @@ static const char *const modules[] = {
 #include "modules.inc"
 };
 
+#if APPNODES
+#include "vm-appnodes.c"
+#endif
+
 int main(void)
 {
     struct utsname info;
@@ -59,14 +101,23 @@ int main(void)
         goto fail;
     printf("Booted %s on %s\n", info.release, info.machine);
     for (unsigned int i = 0; i < sizeof(modules) / sizeof(modules[0]); i++) {
+        const char *opts = "";
+#if APPNODES
+        if (!strcmp(modules[i], "/v4l2loopback.ko"))
+            opts = "exclusive_caps=1";
+#endif
         int fd = open(modules[i], O_RDONLY);
-        if (fd < 0 || syscall(SYS_finit_module, fd, "", 0) < 0) {
+        if (fd < 0 || syscall(SYS_finit_module, fd, opts, 0) < 0) {
             perror(modules[i]);
             goto fail;
         }
         close(fd);
         printf("Loaded %s\n", modules[i]);
     }
+#if APPNODES
+    if (appnodes())
+        goto fail;
+#endif
     puts("PASS ARM64 kernel and selected signed driver modules");
     goto shutdown;
 fail:
@@ -78,7 +129,7 @@ shutdown:
 }
 C
 clang --target=aarch64-redhat-linux --sysroot="$SENEMOS_ARM64_ROOT" -fuse-ld=lld \
-    -static -Wall -Wextra -Werror -O2 init.c -o root/sbin/init
+    -static -Wall -Wextra -Werror -O2 -DAPPNODES="$appnodes" init.c -o root/sbin/init
 truncate -s 224M system.raw
 sfdisk -q --sector-size 4096 system.raw <<'GPT'
 label: gpt
@@ -88,15 +139,43 @@ start=256, size=49152, name="linux"
 GPT
 mke2fs -q -F -t ext4 -L UKE_LINUX -b 4096 -E offset=1048576 -d root system.raw 49152
 qemu=$SENEMOS_VM_ROOT
+run_vm() {
 env TMPDIR="$work" LD_LIBRARY_PATH="$qemu/usr/lib64" timeout -k 3s 75s \
     "$qemu/usr/bin/qemu-system-aarch64" -L "$qemu/usr/share/qemu" \
-    -machine virt,dtb-randomness=off -cpu max -smp 2 -m 1024 -nographic \
+    -machine virt,dtb-randomness=off -cpu max -smp 2 -m 1024 -display none -serial file:serial.log \
     -monitor none -nic none -no-reboot -kernel "$image_dir/Image" \
     -dtb "$SENEMOS_VM_FEDORA_DTB" -append 'bootconfig console=ttyAMA0' \
     -drive if=none,id=qa,format=raw,file=system.raw \
     -device virtio-blk-device,drive=qa,logical_block_size=4096,physical_block_size=4096,serial=UKE-STORAGE-ROOT \
-    </dev/null > serial.log 2>&1 ||
-    { tail -55 serial.log; exit 1; }
+    "${extra[@]}"
+}
+if ((appnodes)); then
+    mkfifo qmp
+    exec 8<>qmp
+    run_vm <qmp >replies 8>&- &
+    pid=$!
+    echo '{"execute":"qmp_capabilities"}' >&8
+    for action in REMOVE INSERT; do
+        for ((attempt=0;attempt<700;attempt++)); do
+            if grep -aqF "$action SERIAL" serial.log 2>/dev/null; then
+                if [[ $action == REMOVE ]]; then
+                    echo '{"execute":"device_del","arguments":{"id":"adapter"}}' >&8
+                else
+                    echo '{"execute":"device_add","arguments":{"driver":"usb-serial","id":"adapter","chardev":"serialtest","always-plugged":true}}' >&8
+                fi
+                break
+            fi
+            kill -0 "$pid" 2>/dev/null || break
+            sleep .1
+        done
+    done
+    wait "$pid" || { tail -60 serial.log; exit 1; }
+    cat replies
+    if grep -q '"error"' replies; then exit 1; fi
+    grep -aF 'PASS ' serial.log || :
+else
+    run_vm </dev/null || { tail -55 serial.log; exit 1; }
+fi
 grep -aF "Loaded /" serial.log
 test "$(grep -acF "Loaded /" serial.log)" = "$(wc -l <modules.inc)"
 grep -aF "Booted $release on aarch64" serial.log
