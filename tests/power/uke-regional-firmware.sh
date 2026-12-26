@@ -42,7 +42,7 @@ int main(void)
         UKE_OBSERVE_XM_THERMAL_TIME, UKE_OBSERVE_XM_QBG
     };
     for (unsigned int i = 0; i < ARRAY_SIZE(uke_mdt_hashes); ++i) {
-        bool shifted = i == UKE_FW_EU401 || i == UKE_FW_CN404;
+        bool shifted = i == UKE_FW_EU401 || i == UKE_FW_CN404 || i == UKE_FW_CN405;
         bool allowed = shifted || i == UKE_FW_MI304 || i == UKE_FW_MI305 || i == UKE_FW_IN306;
         assert(uke_profile_allows(i, UKE_OBSERVE_CAPACITY));
         assert(!uke_profile_allows(i, UKE_OBSERVE_PAIR));
