@@ -3,6 +3,9 @@
 Run host checks on the PC. Keep the development output separate from
 installable releases.
 
+* `check-power-profiles.sh TREE` checks launch placement, CPU limits, memory votes,
+  station idle intervals, GPU and UFS scaling, bandwidth and QoS rollback with GCC and Clang.
+  Keep the profile changes paired with the matching touch fixture.
 * `check-drivers.sh TREE SOURCES` unpacks the pinned test inputs into a
   temporary directory. It exercises DP, QMP, Type-C, CAMSS, Iris and QDSP6 functions
   from the final kernel tree with host fixtures for their hardware interfaces.
