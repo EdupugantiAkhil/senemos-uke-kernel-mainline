@@ -4,7 +4,7 @@
 set -Eeuo pipefail
 export LC_ALL=C ARCH=arm64 LLVM=1
 umask 077
-[[ $# == 5 && $(uname -m) == aarch64 && $4 =~ ^[0-9]+[.][0-9]+[.][0-9]+-[1-9][0-9]*-unstable$ &&
+[[ $# == 5 && $(uname -m) == aarch64 && $4 =~ ^[0-9]+[.][0-9]+[.][0-9]+-[1-9][0-9]*-(unstable|senemos-development|senemos)$ &&
    $5 =~ ^[1-9][0-9]*$ && ${SOURCE_DATE_EPOCH:-} =~ ^[0-9]+$ ]]
 kernel=$(realpath -e -- "$1") out=$(realpath -e -- "$2") base=$(realpath -e -- "$3")
 release=$4 jobs=$5

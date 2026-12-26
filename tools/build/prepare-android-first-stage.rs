@@ -438,7 +438,11 @@ fn valid_release(release: &str) -> bool {
     let Some((version, local)) = release.split_once('-') else {
         return false;
     };
-    let Some(revision) = local.strip_suffix("-unstable") else {
+    let Some(revision) = local
+        .strip_suffix("-unstable")
+        .or_else(|| local.strip_suffix("-senemos-development"))
+        .or_else(|| local.strip_suffix("-senemos"))
+    else {
         return false;
     };
     let version = version.split('.').collect::<Vec<_>>();

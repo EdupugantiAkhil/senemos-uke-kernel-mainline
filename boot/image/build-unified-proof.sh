@@ -80,7 +80,7 @@ if [[ -n ${UKE_UNIFIED_AXION_INPUT_DIR:-} ]]; then
         "$tree" "$modules" "$work/link/modules.sha256" "$build/certs/signing_key.x509" \
         "$release" "$UKE_UNIFIED_AXION_INPUT_DIR" "$work/android"
     jq -er --arg release "$release" '
-        select(.release_id == $release and (.release_id | test("^[0-9.]+-[1-9][0-9]*-unstable$"))) |
+        select(.release_id == $release and (.release_id | test("^[0-9.]+-[1-9][0-9]*-(unstable|senemos-development|senemos)$"))) |
         .first_stage_module_names as $names |
         select(($names | length) > 0 and ($names | length) <= 64 and
                ($names | unique | length) == ($names | length) and

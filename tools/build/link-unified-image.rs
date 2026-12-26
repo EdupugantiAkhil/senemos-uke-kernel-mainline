@@ -75,7 +75,10 @@ fn digest(path: &Path) -> Result<Vec<u8>> {
 fn release_parts(release: &str) -> Option<&str> {
     let (version, local) = release.split_once('-')?;
     let fields: Vec<_> = version.split('.').collect();
-    let revision = local.strip_suffix("-unstable")?;
+    let revision = local
+        .strip_suffix("-unstable")
+        .or_else(|| local.strip_suffix("-senemos-development"))
+        .or_else(|| local.strip_suffix("-senemos"))?;
     if fields.len() != 3
         || fields
             .iter()

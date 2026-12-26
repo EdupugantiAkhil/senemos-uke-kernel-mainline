@@ -4,7 +4,7 @@
 set -Eeuo pipefail
 export LC_ALL=C
 
-[[ $# == 2 && -d $1 && ! -L $1 && $2 =~ ^[0-9]+\.[0-9]+\.[0-9]+-[0-9]+-unstable$ ]] || {
+[[ $# == 2 && -d $1 && ! -L $1 && $2 =~ ^[0-9]+\.[0-9]+\.[0-9]+-[0-9]+-(unstable|senemos-development|senemos)$ ]] || {
     printf 'Usage: %s REPLAY_DIRECTORY KERNEL_RELEASE\n' "${0##*/}" >&2
     exit 64
 }

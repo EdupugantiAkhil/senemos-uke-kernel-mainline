@@ -12,7 +12,7 @@ here=$(cd -- "$(dirname -- "$0")" && pwd -P)
 manifest=$(realpath -e -- "$6")
 output=$(realpath -m -- "$8")
 [[ ! -e $8 && ! -L $8 ]]
-release=$(jq -er '.release_id | select(test("^[0-9]+[.][0-9]+[.][0-9]+-[1-9][0-9]*-unstable$"))' "$manifest")
+release=$(jq -er '.release_id | select(test("^[0-9]+[.][0-9]+[.][0-9]+-[1-9][0-9]*-(unstable|senemos-development|senemos)$"))' "$manifest")
 work=$(mktemp -d -- "${output}.work.XXXXXXXX")
 trap 'find "$work" -depth -delete' EXIT
 jq -er --arg release "$release" '

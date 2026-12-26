@@ -53,7 +53,7 @@ metadata_encryption=$(jq -er '.metadata_encryption' "$lock")
 tee_driver=$(jq -er '.tee_driver' "$lock")
 manifest=$proof/unified-boot-manifest.json
 boot=$proof/senemos-uke-unified.boot.img
-release=$(jq -er '.release_id | select(test("^[0-9]+\\.[0-9]+\\.[0-9]+-[1-9][0-9]*-unstable$"))' "$manifest")
+release=$(jq -er '.release_id | select(test("^[0-9]+\\.[0-9]+\\.[0-9]+-[1-9][0-9]*-(unstable|senemos-development|senemos)$"))' "$manifest")
 boot_hash=$(jq -er --arg profile "$profile" --arg ota "$ota" --arg snapshot_backend "$snapshot_backend" \
     --arg metadata_encryption "$metadata_encryption" --arg tee_driver "$tee_driver" '
     select(.schema_version == 1 and .architecture == "aarch64" and .proof_only == true and
