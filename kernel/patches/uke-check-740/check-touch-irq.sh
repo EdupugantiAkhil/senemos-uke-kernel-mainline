@@ -244,6 +244,9 @@ struct nvt_uke_touch {
     unsigned contacts_active, game_boosts, game_samples;
     u64 game_start_ns, game_window_ns;
 };
+static int profile;
+#define UKE_PERFORMANCE 2
+#define qcom_uke_power_mode() profile
 struct device {struct nvt_uke_touch touch;};
 struct device_attribute {int dummy;};
 #define dev_get_drvdata(d) (&(d)->touch)
@@ -267,6 +270,10 @@ int main(void)
     assert(game_scan_millihz_show(&dev,NULL,buf) == -EAGAIN);
     t->booted = true;
     assert(!nvt_game_request(t,true,true,true));
+    profile = UKE_PERFORMANCE;
+    assert(nvt_game_request(t,true,true,true));
+    assert(!nvt_game_request(t,false,true,true));
+    profile = 0;
     t->game_known = true;
     assert(!nvt_game_request(t,true,true,true));
     t->game_requested = true;
