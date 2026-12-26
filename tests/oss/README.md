@@ -110,3 +110,31 @@ with an empty destination for Source614. The resulting spec exports
 the development tree while the kernel patches are active. Its RPM check
 verifies eight affected headers and compiles an ARM64 external module
 with those interfaces.
+
+## Uke link rates and media
+
+On the approved tablet, run `bash tests/usb/uke-rates-live.sh "$expected"`
+as root for a snapshot of negotiated links and cached limits. The Gen 2
+request is off by default. Only a qualified boot with `dwc3.uke_gen2=1`
+requests the faster mode. A SuperSpeed Plus ceiling alone does not confirm
+the negotiated rate. Record direct USB peers separately from DP docks.
+Compare UFS maxima with the current power state and gear.
+
+For an idle Iris encoder, use a regular user session and run
+`bash tests/media/iris-uhd-rate-live.sh "$expected" short` for two
+240-frame 3840×2160 NV12 trials. The script verifies the registered
+encoder and both V4L2 queues, then reports elapsed time, encoded frame
+count and latency. The default full run adds HEVC at 64 fps. Input is
+synthetic. Report camera capture and output decoding separately.
+
+## Wi-Fi Aware discovery
+
+The foreground NAN client takes `IFACE publish|subscribe NAME [PUBLIC-TAG]`.
+Run `--self-test` offline first. The publisher sends an optional public
+tag as service-specific information. The subscriber filters received
+matches locally. Names and tags use up to 255 ASCII letters, digits,
+underscores, dots or hyphens. Never transmit credentials or private
+identifiers. Tags do not authenticate peers. Discovery requires an
+idle supported interface and a second peer. An active management
+connection must remain available independently. A match does not open a
+data path. Check the stop indication before repeating the test.

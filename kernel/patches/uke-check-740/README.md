@@ -3,6 +3,12 @@
 Run host checks on the PC. Keep the development output separate from
 installable releases.
 
+* `check-link-rates.sh TREE` replays Uke DWC3 probe and resume, UFS PHY
+  selection, host and peer negotiation, and the DP pin assignments under
+  UBSan. Run with `CC=gcc` and `CC=clang`. The checks require no device.
+* `check-touch-irq.sh TREE` also covers the applied game profile, bounded
+  frame requests and the delivered matrix rate. A complete window needs
+  129 distinct matrices during a continuous touch.
 * `check-drivers.sh TREE SOURCES` unpacks the pinned test inputs into a
   temporary directory. It exercises DP, QMP, Type-C, CAMSS, Iris and QDSP6 functions
   from the final kernel tree with host fixtures for their hardware interfaces.
