@@ -10,17 +10,122 @@
      /^static int q6apm_dai_compr_set_params\(/ {copy=1}
 --- a/uke-audioreach-compressed-map-738/uke-audioreach-compressed-map-738/check.c
 +++ b/uke-audioreach-compressed-map-738/uke-audioreach-compressed-map-738/check.c
-@@ -14,7 +14,9 @@
- 
+@@ -13,8 +13,10 @@
+ #define scoped_guard(type, lock) for (bool once = ((void)(lock), true); once; once = false)
+
  struct audioreach_graph_info { unsigned int mem_map_handle; };
- struct q6apm_graph { unsigned int id; struct audioreach_graph_info *info; };
+-struct q6apm_graph { unsigned int id; struct audioreach_graph_info *info; };
 -struct snd_codec { unsigned int id, sample_rate; };
++struct q6apm_graph { unsigned int id; struct bound { unsigned decoder; } *ar_graph; struct audioreach_graph_info *info; };
 +#include <sound/compress_params.h>
 +#define of_machine_is_compatible(s) (!strcmp((s), "xiaomi,uke"))
 +#include "codec.inc"
  struct snd_compr_params { struct snd_codec codec; };
  struct snd_compr_runtime {
  	unsigned int fragments, fragment_size;
+@@ -35,7 +37,7 @@
+ 	unsigned long phys;
+ 	struct { size_t bytes; } dma_buffer;
+ 	unsigned int periods, pcm_count, pcm_size, bits_per_sample;
+-	bool next_track;
++	bool next_track, defer_decoder, decoder_ready;
+ 	struct snd_codec codec;
+ 	int lock, state;
+ };
+@@ -66,9 +68,46 @@
+ 	map[1] = 2;
+ }
+
++#define event_handler_compr 1
++#define IS_ERR(p) ((p) == NULL)
++#define PTR_ERR(p) (-ENODEV)
++static struct q6apm_graph *target;
++static unsigned selections, bindings, closed;
++static int dynamic_error;
++static struct q6apm_graph *q6apm_open_decoder(void *dev, int handler,
++	struct q6apm_dai_rtd *priv, unsigned id, unsigned codec)
++{
++	assert(dev && handler && priv && id == 3);
++	assert(codec == SND_AUDIOCODEC_AAC || codec == SND_AUDIOCODEC_FLAC);
++	if (target) {
++		target->ar_graph->decoder = codec;
++		bindings++;
++	}
++	return target;
++}
++static struct q6apm_graph *q6apm_graph_open(void *dev, int handler,
++	struct q6apm_dai_rtd *priv, unsigned id, int direction)
++{
++	assert(dev && handler && priv && id == 3 && !direction);
++	if (target)
++		target->ar_graph->decoder = 0;
++	return target;
++}
++static int q6apm_enable_compress_module(void *dev, struct q6apm_graph *graph, bool enable)
++{
++	assert(dev && graph == target && enable);
++	return dynamic_error;
++}
++static void q6apm_graph_close(struct q6apm_graph *graph)
++{
++	assert(graph == target);
++	closed++;
++}
++
+ static int q6apm_set_real_module_id(void *dev, struct q6apm_graph *graph, unsigned int codec)
+ {
+ 	assert(dev && graph->id == 3 && codec);
++	selections++;
+ 	return 0;
+ }
+
+@@ -153,7 +192,7 @@
+ int main(void)
+ {
+ 	struct snd_soc_component component = { .dev = &device_data };
+-	struct q6apm_graph graph = { .id = 3, .info = &info };
++	struct q6apm_graph graph = { .id = 3, .info = &info, .ar_graph = &(struct bound){0} };
+ 	struct q6apm_dai_rtd priv = { .graph = &graph, .phys = 0x8000, .dma_buffer.bytes = 32768 };
+ 	struct snd_compr_runtime runtime = {
+ 		.fragments = 4, .fragment_size = 8192,
+@@ -202,5 +241,37 @@
+ 	priv.next_track = true;
+ 	assert(!q6apm_dai_compr_set_params(&component, &stream, &params));
+ 	sequence((enum stage[]){NEXT}, 1);
++	assert(priv.decoder_ready && selections);
++	unsigned previous = selections;
++	priv.defer_decoder = true;
++	priv.decoder_ready = false;
++	assert(q6apm_dai_compr_set_params(&component, &stream, &params) == -EPIPE);
++	priv.next_track = false;
++	assert(q6apm_dai_compr_set_params(&component, &stream, &params) == -EBUSY);
++	priv.graph = NULL;
++	target = &graph;
++	dynamic_error = -EINVAL;
++	assert(q6apm_dai_compr_set_params(&component, &stream, &params) == -EINVAL);
++	assert(!priv.graph && closed == 1 && !count);
++	params.codec.ch_in = params.codec.ch_out = 2;
++	params.codec.id = SND_AUDIOCODEC_AAC;
++	target = NULL;
++	assert(q6apm_dai_compr_set_params(&component, &stream, &params) == -ENODEV);
++	target = &graph;
++	for (int i = 0; i < 2; i++) {
++		priv.graph = NULL;
++		priv.decoder_ready = false;
++		if (i) {
++			params.codec.id = SND_AUDIOCODEC_FLAC;
++			params.codec.options.flac_d.min_blk_size = 16;
++			params.codec.options.flac_d.max_blk_size = 4096;
++		}
++		assert(!q6apm_dai_compr_set_params(&component, &stream, &params));
++		assert(priv.decoder_ready && priv.graph == target);
++		assert(target->ar_graph->decoder == params.codec.id);
++		sequence((enum stage[]){ALLOC, MAP, PREPARE, START}, 4);
++	}
++	assert(bindings == 2 && selections == previous);
++	puts("Deferred AAC and FLAC open, dynamic failure and graph ownership passed.");
+ 	puts("Actual compressed params: geometry, mapping, zero handle, rollback, retry and next track passed.");
+ }
 --- a/uke-audioreach-compressed-stereo-738/uke-audioreach-compressed-stereo-738/check-layout.sh
 +++ b/uke-audioreach-compressed-stereo-738/uke-audioreach-compressed-stereo-738/check-layout.sh
 @@ -21,7 +21,7 @@
@@ -67,7 +172,7 @@
 +#define SNDRV_PCM_TRIGGER_PAUSE_RELEASE 3
 +#define SNDRV_PCM_TRIGGER_RESUME 5
  #include "actual-lpass.h"
- 
+
  static void *live_route(void *p) {
 @@ -143,6 +150,8 @@
  	}
@@ -97,17 +202,34 @@
      assert(uke_quad_prepare(NULL,&dai)==-EIO&&closes==old_closes+1&&faults==old_faults+1&&!data.graph[40]);cases++;
 --- a/uke-camss-port-lifetime-737/stream-lifetime.c
 +++ b/uke-camss-port-lifetime-737/stream-lifetime.c
-@@ -67,6 +67,7 @@
+@@ -37,6 +37,7 @@
+ };
+ struct csid_device;
+ struct hw_ops {
++	int (*reset)(struct csid_device *);
+ 	void (*configure_stream_port)(struct csid_device *, u8, bool, bool);
+ };
+ struct csid_resources {
+@@ -44,6 +45,7 @@
+ 	const struct hw_ops *hw_ops;
+ };
+ struct csid_device {
++	int irq, reg_update;
+ 	struct csid_resources *res;
+ 	struct v4l2_subdev subdev;
+ 	struct { unsigned long en_vc; } phy;
+@@ -67,6 +69,8 @@
  	void (*flush_buffers)(struct camss_video *, int);
  };
  struct camss_video {
++	bool ife860_ubwc, ipp_reset_failed;
 +    bool uke_camera_led_active;
  	struct camss *camss;
  	struct video_device vdev;
  	const struct queue_ops *ops;
-@@ -174,6 +175,12 @@
+@@ -174,11 +178,21 @@
  }
- 
+
  #include "csid.inc"
 +#define DEFINE_MUTEX(name) bool name
 +#define of_machine_is_compatible(s) (!strcmp((s), "xiaomi,uke"))
@@ -115,13 +237,37 @@
 +#define symbol_put(fn) ((void)0)
 +static int indicator;
 +static int uke_rgb_front_camera_active(bool on) { assert(on != indicator); indicator = on; return 0; }
++static unsigned irq_drains, resets;
++static int reset_error;
++static void synchronize_irq(int irq) { assert(irq == 0); irq_drains++; }
++static int reset_mock(struct csid_device *dev) { assert(dev); resets++; return reset_error; }
  #include "video.inc"
- 
+
  static void flush(struct camss_video *video, int state) { video->flushed = state; }
-@@ -268,6 +275,7 @@
+ static const struct queue_ops queue_ops = { .flush_buffers = flush };
+-static const struct hw_ops hw_ops = { .configure_stream_port = configure_port };
++static const struct hw_ops hw_ops = { .configure_stream_port = configure_port, .reset = reset_mock };
+
+ static void init_subdev(struct v4l2_subdev *sd, const char *name,
+ 			struct media_pad *sink, struct media_pad *source)
+@@ -268,6 +282,21 @@
  	video_stop_streaming(&r);
  	expect("xchs");
  	assert(!csid.active_ports && raw.flushed == VB2_BUF_STATE_ERROR);
++	assert(!irq_drains && !resets);
++	csid.stream_lock = true;
++	pix.ife860_ubwc = true;
++	csid.reg_update = 123;
++	csid.active_ports = 1;
++	video_drain_ipp(&pix, &csid);
++	assert(irq_drains == 1 && !resets && csid.reg_update == 123);
++	csid.active_ports = 0;
++	video_drain_ipp(&pix, &csid);
++	assert(irq_drains == 3 && resets == 1 && !csid.reg_update);
++	reset_error = -EIO;
++	csid.reg_update = 123;
++	video_drain_ipp(&pix, &csid);
++	assert(irq_drains == 5 && resets == 2 && pix.ipp_reset_failed && csid.reg_update == 123);
 +    assert(!indicator && !uke_camera_led_users && !uke_camera_led_lock);
  	puts("CAMSS route lifetime: both orders, duplicate, sibling failure, last stop and legacy behavior passed");
  	return 0;
@@ -150,10 +296,10 @@
 @@ -50,6 +51,7 @@
  		*(lock) = 0;			\
  	} while (0)
- 
+
 +#define lockdep_assert_held(lock) assert(*(lock))
  #include "put-output.inc"
- 
+
  int main(void)
 --- a/uke-dp-hbr3-usb-pcs73543/check-idle-aux.sh
 +++ b/uke-dp-hbr3-usb-pcs73543/check-idle-aux.sh
@@ -166,6 +312,17 @@
  sed -n '/^int msm_dp_ctrl_handle_sink_request(/,/^}/p' "$source/drivers/gpu/drm/msm/dp/dp_ctrl.c" >> "$out/native-idle-aux.inc"
  [[ $(grep -c '^}' "$out/native-idle-aux.inc") == 5 ]]
  for mode in plain sanitized; do
+--- a/uke-dp-hbr3-usb-pcs73543/check-usb-pcs.sh
++++ b/uke-dp-hbr3-usb-pcs73543/check-usb-pcs.sh
+@@ -5,7 +5,7 @@
+ work=$(cd -- "$(dirname -- "$0")" && pwd)
+ mkdir -p "$out"
+ for name in qmp_combo_usb_init qmp_combo_usb_exit qmp_combo_uke_reconfigure; do
+-    sed -n "/^static int ${name}(/,/^}/p" "$source"
++    sed -n "/^static int ${name}([^;]*$/,/^}/p" "$source"
+ done > "$out/actual-usb-pcs.inc"
+ [[ $(grep -c '^}' "$out/actual-usb-pcs.inc") == 3 ]]
+ power_on=$(sed -n '/^static int qmp_combo_usb_power_on(/,/^}/p' "$source")
 --- a/uke-dp-hbr3-usb-pcs73543/test-fallback.c
 +++ b/uke-dp-hbr3-usb-pcs73543/test-fallback.c
 @@ -19,11 +19,12 @@
@@ -176,12 +333,24 @@
  #define DP_DYNAMIC_RANGE_VESA 0
  #define DP_DYNAMIC_RANGE_CTA 1
  #define DP_CONTENT_TYPE_NOT_DEFINED 0
- 
+
 -enum drm_colorspace { DRM_MODE_COLORIMETRY_DEFAULT, DRM_MODE_COLORIMETRY_BT2020_RGB, OTHER_COLORSPACE };
 +enum drm_colorspace { DRM_MODE_COLORIMETRY_DEFAULT, DRM_MODE_COLORIMETRY_BT2020_RGB, DRM_MODE_COLORIMETRY_BT2020_YCC, OTHER_COLORSPACE };
  enum dp_pixelformat { DP_PIXELFORMAT_RGB, DP_PIXELFORMAT_YUV444, DP_PIXELFORMAT_YUV422, DP_PIXELFORMAT_YUV420 };
  struct drm_dp_vsc_sdp {
      unsigned int sdp_type, revision, length, bpc, dynamic_range, content_type, colorimetry;
+@@ -75,6 +76,11 @@
+     assert(msm_dp_utils_select_bpp(8, 8, 594000, 810000, 2, false, false, 600000) == 18);
+     assert(msm_dp_utils_select_bpp(8, 8, 533250, 810000, 2, false, false, 600000) == 24);
+     assert(msm_dp_utils_link_fits(594000, 16, 810000, 2, false));
++    /* Native DP UHD60 RGB 10 bpc with no TMDS bridge or DSC. */
++    assert(msm_dp_utils_select_bpp(10, 10, 594000, 810000, 4, false, true, 0) == 30);
++    assert(msm_dp_utils_select_bpp(10, 10, 594000, 540000, 4, false, true, 0) == -ENOSPC);
++    assert(msm_dp_utils_select_bpp(10, 10, 594000, 810000, 2, false, true, 0) == -ENOSPC);
++    assert(msm_dp_utils_select_bpp(10, 10, 594000, 810000, 4, false, true, 600000) == -ENOSPC);
+     assert(!msm_dp_utils_link_fits(594000, 16, 540000, 2, false));
+     assert(!msm_dp_utils_link_fits(594000, 24, 810000, 2, false));
+     assert(msm_dp_utils_link_fits(594000, 24, 540000, 2, true));
 --- a/uke-dp-hbr3-usb-pcs73543/test-idle-aux.c
 +++ b/uke-dp-hbr3-usb-pcs73543/test-idle-aux.c
 @@ -24,6 +24,9 @@
@@ -220,18 +389,38 @@
  static void drm_dp_set_subconnector_property(void *conn, int status, unsigned int dpcd, unsigned int ports)
  { assert(conn && status == connector_status_disconnected); (void)dpcd; (void)ports; step('C'); }
  static void msm_dp_mst_display_set_mgr_state(struct msm_dp *dp, bool active)
-@@ -110,6 +125,11 @@
+@@ -89,6 +104,7 @@
+ { assert(c->link_clks_on && panel); step('K'); return 0; }
+ static void msm_dp_link_send_test_response(struct msm_dp_link *link)
+ { assert(link); step(link->test_response == DP_TEST_NAK ? 'F' : 'Y'); }
++static void msm_dp_display_audio_disconnect(struct msm_dp *d) { assert(d); step('Z'); }
+ #include "native-idle-aux.inc"
+
+ int main(void)
+@@ -108,8 +124,13 @@
+
+     reset_actions();
      assert(!msm_dp_hpd_unplug_handle(&dp));
-     assert(!strcmp(actions, "DBXCHR"));
+-    assert(!strcmp(actions, "DBXCHR"));
++    assert(!strcmp(actions, "ZDBXCHR"));
      assert(!dp.plugged && !dp.phy_initialized && !dp.plugged_lock);
 +    assert(dp.attachment == 1 && !dp.cached_edid && !dp.cec_lock);
 +    dp.sst_link_unavailable = dp.sst_recovery_work = true;
 +    dp.sst_recovery_attempts = 2;
 +    assert(!msm_dp_hpd_unplug_handle(&dp));
 +    assert(dp.attachment == 2 && !dp.sst_link_unavailable && !dp.sst_recovery_work && !dp.sst_recovery_attempts);
- 
+
      reset_actions();
      dp.plugged = true;
+@@ -122,7 +143,7 @@
+     reset_actions();
+     dp.stream_pm_active = dp.stream_link_attempted = true;
+     assert(!msm_dp_hpd_unplug_handle(&dp));
+-    assert(!strcmp(actions, "DBCMHR") && dp.phy_initialized);
++    assert(!strcmp(actions, "ZDBCMHR") && dp.phy_initialized);
+     reset_actions();
+     msm_dp_display_unprepare(&dp.msm_dp_display);
+     assert(!strcmp(actions, "LXR") && !dp.phy_initialized);
 --- a/uke-dp-hbr3-usb-pcs73543/test-teardown.c
 +++ b/uke-dp-hbr3-usb-pcs73543/test-teardown.c
 @@ -90,6 +90,15 @@
@@ -248,8 +437,37 @@
 +}
 +static void msm_dp_ctrl_mst_fec_disable(struct msm_dp_ctrl_private *ctrl) { assert(ctrl); }
  #include "native-teardown.inc"
- 
+
  int main(void)
+--- a/uke-dp-hbr3-usb-pcs73543/test-usb-pcs.c
++++ b/uke-dp-hbr3-usb-pcs73543/test-usb-pcs.c
+@@ -3,6 +3,7 @@
+ #include <stdbool.h>
+ #include <stdio.h>
+
++enum { TYPEC_ORIENTATION_NONE, TYPEC_ORIENTATION_NORMAL };
+ enum { QMPPHY_MODE_USB3DP, QMPPHY_MODE_DP_ONLY, QMPPHY_MODE_USB3_ONLY };
+ enum { DP_PHY_PD_CTL_PSR_PWRDN = 1, QSERDES_DP_PHY_PD_CTL = 0 };
+ #define dev_err(...) ((void)0)
+@@ -16,6 +17,7 @@
+     char *dp_dp_phy;
+     unsigned int phy_mutex, init_count, usb_init_count, dp_init_count;
+     int qmpphy_mode, uke_route_error;
++    int pending_orientation;
+     bool uke_gdsc, usb_powered_on;
+ };
+ static unsigned int common_start, common_stop, usb_start, usb_stop, aux_init;
+@@ -83,6 +85,10 @@
+     };
+     struct phy phy = { .qmp = &qmp };
+     qmp.usb_phy = &phy;
++    qmp.pending_orientation = TYPEC_ORIENTATION_NORMAL;
++    assert(qmp_combo_usb_init(&phy) == -EBUSY);
++    assert(!qmp.phy_mutex && !common_start && !qmp.usb_init_count);
++    qmp.pending_orientation = TYPEC_ORIENTATION_NONE;
+
+     assert(!qmp_combo_usb_init(&phy));
+     assert(pipe_enabled && qmp.usb_init_count == 1 && !usb_start);
 --- a/uke-iris-qc10c-import-738/check-negotiation.sh
 +++ b/uke-iris-qc10c-import-738/check-negotiation.sh
 @@ -35,6 +35,7 @@
