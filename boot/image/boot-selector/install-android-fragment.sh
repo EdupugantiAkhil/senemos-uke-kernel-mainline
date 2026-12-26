@@ -9,7 +9,7 @@ fragment=$1 pin=$2 release=$3 init=$4
 fragment=$(realpath -- "$fragment")
 here=$(cd -- "$(dirname -- "$0")" && pwd)
 [[ $pin =~ ^[a-f0-9]{64}$ ]]
-[[ $release =~ ^[0-9]+[.][0-9]+[.][0-9]+-[1-9][0-9]*-unstable$ ]]
+[[ $release =~ ^[0-9]+[.][0-9]+[.][0-9]+-[1-9][0-9]*-(unstable|senemos-development|senemos)$ ]]
 paths=(etc/uke-shared-boot.profile usr/libexec/uke-android-first-stage
        usr/lib/uke-shared-android/manifest usr/lib/uke-shared-android/first-stage.cpio.gz)
 [[ -f $fragment/SHA256SUMS && ! -L $fragment/SHA256SUMS ]]

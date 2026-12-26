@@ -293,6 +293,8 @@ fn stage(
     let fields: Vec<_> = version.split('.').collect();
     let revision = revision
         .strip_suffix("-unstable")
+        .or_else(|| revision.strip_suffix("-senemos-development"))
+        .or_else(|| revision.strip_suffix("-senemos"))
         .ok_or("Invalid kernel release")?;
     if fields.len() != 3
         || fields[0].starts_with('0')

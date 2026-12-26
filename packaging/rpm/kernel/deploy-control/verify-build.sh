@@ -7,10 +7,11 @@ umask 077
 trap 'echo "deploy-control failed at line $LINENO" >&2' ERR
 [[ $# == 5 || $# == 6 ]] || { echo "Usage: $0 BUILD_ID VERSION-REV MEMBERS_SHA256 KEY OUTPUT [REPLAY_DIR]" >&2; exit 2; }
 id=$1 nvr=$2 members=$3 key=$(realpath -e "$4") output=$(realpath -m "$5")
-[[ $id =~ ^[1-9][0-9]{6,9}$ && $nvr =~ ^7[.]3[.]8-[1-9][0-9]*$ && $members =~ ^[a-f0-9]{64}$ ]]
+[[ $id =~ ^[1-9][0-9]{6,9}$ && $members =~ ^[a-f0-9]{64}$ ]]
 [[ ! -e $5 && ! -L $5 ]]
 family=senemos-uke-linux-kernel-mainline-dev
-krel=$nvr-unstable
+here=$(dirname "$(realpath -e "$0")")
+krel=$(bash "$here/dev-release.sh" "$nvr")
 evr=$nvr.fc46
 project=mcc45tr/uke-linux-dev
 chroot=fedora-rawhide-aarch64
@@ -19,7 +20,6 @@ url=$repo/$chroot/$id-$family/
 api=https://copr.fedorainfracloud.org/api_3
 fingerprint=67f63efd4602a9fc1d506c9f323c18871901f98c
 src=$family-$evr.src.rpm
-here=$(dirname "$(realpath -e "$0")")
 replay=
 if [[ $# == 6 ]]; then replay=$(realpath -e "$6"); fi
 work=$(mktemp -d "$PWD/.deploy.XXXXXXXX")
@@ -75,6 +75,9 @@ echo 'a59653c438da0af5a2f77191a4d92d5bcc27e3cfa8407b4c27f0a7a61bb0922a  native-p
 tar -xJf o82-ambient.tar.xz o82-ambient/retained-modules.txt o82-ambient/retain-modules.sh
 verify_rpm "$family" aarch64
 verify_rpm "$family-core" aarch64
+if [[ $krel == *-senemos-development ]]; then
+    "${rpmq[@]}" --provides "signed/$family-core-$evr.aarch64.rpm" | grep -Fx "kernel-uname-r($krel)" >/dev/null
+fi
 verify_rpm "$family-singleboot" aarch64
 verify_rpm "$family-devel" noarch
 bash "$here/check-tree.sh" "$krel"

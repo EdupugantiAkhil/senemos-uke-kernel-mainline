@@ -18,7 +18,7 @@ inputs=$(realpath -e -- "$6")
 vbmeta_pin=$7
 output=$(realpath -m -- "$8")
 [[ $(uname -m) == aarch64 && ${modules##*/} == "$release" ]]
-[[ $release =~ ^[0-9]+[.][0-9]+[.][0-9]+-[1-9][0-9]*-unstable$ ]]
+[[ $release =~ ^[0-9]+[.][0-9]+[.][0-9]+-[1-9][0-9]*-(unstable|senemos-development|senemos)$ ]]
 [[ $vbmeta_pin =~ ^[a-f0-9]{64}$ && ! -e $output && ! -L $output ]]
 child=$inputs/vbmeta_system.img
 [[ -f $child && ! -L $child && $(stat -c %s -- "$child") -le 8192 ]]

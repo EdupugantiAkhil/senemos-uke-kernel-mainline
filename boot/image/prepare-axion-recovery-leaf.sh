@@ -26,7 +26,7 @@ read -r image_sha256 release source < <(jq -er --argjson bytes "$kernel_bytes" '
     select(.schema_version==1 and .layout=="axion-uke-rescue-v1" and .image_bytes==$bytes and
         .kernel.schema_version==1 and .kernel.architecture=="aarch64" and
         (.image_sha256|test("^[0-9a-f]{64}$")) and
-        (.kernel.kernel_release|test("^[1-9][0-9]*[.][0-9]+[.][0-9]+-[1-9][0-9]*-unstable$")) and
+        (.kernel.kernel_release|test("^[1-9][0-9]*[.][0-9]+[.][0-9]+-[1-9][0-9]*-(unstable|senemos-development|senemos)$")) and
         (.kernel.kernel_source_commit|test("^[0-9a-f]{40}$"))) |
     [.image_sha256,.kernel.kernel_release,.kernel.kernel_source_commit] | @tsv
 ' "$image_receipt")

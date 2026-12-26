@@ -38,6 +38,12 @@ prepare_kernel() {
     unset KBUILD_OUTPUT KBUILD_EXTMOD KBUILD_EXTMOD_OUTPUT KCONFIG_CONFIG MAKEFLAGS MFLAGS KERNELRELEASE \
         INSTALL_MOD_PATH INSTALL_PATH CROSS_COMPILE CC CXX CFLAGS LDFLAGS KCFLAGS KCPPFLAGS
     export ARCH=arm64 LLVM=1 LLVM_IAS=1 LOCALVERSION=-uke-local
+    # An image-only ABI check cannot allocate or package a local RPM.
+    if [[ -v SENEMOS_IMAGE_RELEASE ]]; then
+        [[ $mode == --image-only && $SENEMOS_IMAGE_RELEASE =~ ^7[.]4[.]0-[1-9][0-9]{0,9}-senemos-development$ ]] ||
+            die "Invalid image-only kernel release"
+        export LOCALVERSION="-${SENEMOS_IMAGE_RELEASE#*-}"
+    fi
     export KRUSTFLAGS=-Dwarnings HOSTRUSTFLAGS=-Dwarnings
     export KBUILD_BUILD_USER=senemos KBUILD_BUILD_HOST=pc KBUILD_BUILD_VERSION=1
     export CCACHE_DISABLE=1
@@ -172,7 +178,7 @@ if [[ ${SENEMOS_INCREMENTAL:-0} == 1 && -d $cache && -O $cache && ! -L $cache &&
     exec 7<"$cache"
     flock -xn 7 || die 'Shared kernel cache is busy'
     identity=$({
-        printf '%s\n' "$state" "$src" "$PATH" "${RUST_LIB_SRC:-}" "${LD_LIBRARY_PATH:-}"
+        printf '%s\n' "$state" "$src" "$LOCALVERSION" "$PATH" "${RUST_LIB_SRC:-}" "${LD_LIBRARY_PATH:-}"
         stat -Lc '%d:%i' "$src"
         sha256sum "$config" "$0"
         for tool in clang rustc ld.lld bindgen llvm-ar gcc; do
@@ -206,7 +212,7 @@ for flag in ARM64 ARCH_QCOM MODULES MODULE_SIG_FORCE MODULE_SIG_ALL RUST; do
 done
 "${build[@]}" rustavailable
 release=$("${build[@]}" kernelrelease)
-[[ $release == 7.4.0-uke-local ]] || die "Unexpected ABI $release"
+[[ $release == "$version$LOCALVERSION" ]] || die "Unexpected ABI $release"
 printf 'Building %s with %s jobs from %s\n' "$release" "$jobs" "$src"
 started=$SECONDS
 printf 'UKE_BUILD_STAGE prepare elapsed_s=%d\n' "$started"

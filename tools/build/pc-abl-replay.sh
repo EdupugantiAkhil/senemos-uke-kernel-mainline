@@ -9,7 +9,7 @@ umask 077
     exit 2
 }
 release=$6
-[[ $release =~ ^[0-9]+\.[0-9]+\.[0-9]+-[0-9]+-unstable$ ]]
+[[ $release =~ ^[0-9]+\.[0-9]+\.[0-9]+-[0-9]+-(unstable|senemos-development)$ ]]
 baseline=0
 if [[ ${7:-} == --baseline-38 ]]; then baseline=1; fi
 here=$(dirname "$(realpath -e "$0")")

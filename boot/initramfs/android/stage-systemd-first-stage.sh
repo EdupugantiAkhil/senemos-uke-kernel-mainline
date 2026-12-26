@@ -25,7 +25,7 @@ else
 fi
 receipt=$android/android-ramdisk.json
 payload=$android/first-stage.cpio.gz
-[[ $release =~ ^[0-9]+[.][0-9]+[.][0-9]+-[1-9][0-9]*-unstable$ && $pin =~ ^[a-f0-9]{64}$ ]]
+[[ $release =~ ^[0-9]+[.][0-9]+[.][0-9]+-[1-9][0-9]*-(unstable|senemos-development|senemos)$ && $pin =~ ^[a-f0-9]{64}$ ]]
 [[ -x $adapter && -x $inspector && ! -e $fragment && ! -L $fragment ]]
 for file in "$adapter" "$receipt" "$payload" "$vbmeta"; do [[ -f $file && ! -L $file ]]; done
 readelf -hW "$adapter" | grep -Eq 'Machine:.*AArch64'

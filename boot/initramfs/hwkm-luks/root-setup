@@ -25,7 +25,7 @@ ready_slots() {
         and .kernel_approval.accepted_kernel == $r
         and ([.slots[]|select(.bootable == true)|.slot] | sort) == ["a","b"]
         and (.slots | length == 2)
-        and all(.slots[]; .kernel_release | test("^[0-9]+[.][0-9]+[.][0-9]+-[0-9]+(-unstable)?$"))
+        and all(.slots[]; .kernel_release | test("^[0-9]+[.][0-9]+[.][0-9]+-[0-9]+(-unstable|-senemos-development|-senemos)?$"))
     ' <<<"$status" >/dev/null || exit 70
     for version in $(jq -r '.slots[].kernel_release' <<<"$status"); do
         tool=/usr/libexec/senemos-uke/$version/root-setup

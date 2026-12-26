@@ -7,9 +7,10 @@ export LC_ALL=C
     { echo "Usage: $0 BUILD_ID SUBMITTED_SRPM NEW_DIRECTORY" >&2; exit 2; }
 id=$1 srpm=$(realpath -e "$2") worker=$(realpath -m "$3")
 family=senemos-uke-linux-kernel-mainline-dev
-[[ ${srpm##*/} =~ ^$family-7\.3\.8-([1-9][0-9]*)\.fc46\.src\.rpm$ ]]
-rev=${BASH_REMATCH[1]}
-nvr=7.3.8-$rev
+[[ ${srpm##*/} =~ ^$family-(7[.][0-9]+[.][0-9]+-[1-9][0-9]*)[.]fc46[.]src[.]rpm$ ]]
+nvr=${BASH_REMATCH[1]}
+rev=${nvr#*-}
+krel=$(bash "$(dirname "$0")/dev-release.sh" "$nvr")
 [[ $(rpm -qp --qf '%{NAME}-%{VERSION}-%{RELEASE}:%{SOURCEPACKAGE}' "$srpm") == "$family-$nvr.fc46:1" ]]
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
@@ -19,11 +20,12 @@ members=$(sha256sum <"$work/members" | cut -d' ' -f1)
 cp "$(dirname "$(realpath -e "$0")")/dev-signing-key.asc" "$work/project.gpg"
 echo "859a55f2e85b5be760a0654e6820d6767c2e0d7214f771b4494fe18add4f75ff  $work/project.gpg" | sha256sum -c --quiet -
 cd "$(dirname "$0")"
-cp verify-build.sh check-tree.sh check-boot.sh verify-installed deploy-control.spec.in ../../../../tools/build/inspect-embedded-initramfs.sh "$work/"
+cp dev-release.sh verify-build.sh check-tree.sh check-boot.sh verify-installed deploy-control.spec.in ../../../../tools/build/inspect-embedded-initramfs.sh "$work/"
 cd "$work"
 printf '%s %s %s\n' "$id" "$nvr" "$members" >kernel-input
 mkdir -m700 "$worker"
-sed -e "s/@REV@/$rev/g" -e "s/@ID@/$id/g" -e "s/@MEMBERS@/$members/g" \
+sed -e "s/@VERSION@/${nvr%-*}/g" -e "s/@TAG@/${krel#"$nvr"-}/g" \
+    -e "s/@REV@/$rev/g" -e "s/@ID@/$id/g" -e "s/@MEMBERS@/$members/g" \
     deploy-control.spec.in >"$family-deploy-control.spec"
 install -m644 kernel-input ./*.sh verify-installed project.gpg "$family-deploy-control.spec" "$worker/"
 rpmbuild -bs --define 'dist .fc46' --define "_topdir $work" --define "_sourcedir $worker" \

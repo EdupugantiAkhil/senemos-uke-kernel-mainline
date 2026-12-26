@@ -40,7 +40,7 @@ printf '%s  %s\n' "$4" "$receipt" | sha256sum -c --strict --quiet
 read -r release source inventory_hash certificate_hash < <(
     jq -er '
         select(.schema_version==1 and .architecture=="aarch64") |
-        select(.kernel_release|test("^[1-9][0-9]*[.][0-9]+[.][0-9]+-[1-9][0-9]*-unstable$")) |
+        select(.kernel_release|test("^[1-9][0-9]*[.][0-9]+[.][0-9]+-[1-9][0-9]*-(unstable|senemos-development|senemos)$")) |
         select(.kernel_source_commit|test("^[0-9a-f]{40}$")) |
         select(.core_payload_sha256|test("^[0-9a-f]{64}$")) |
         select(.module_certificate_sha256|test("^[0-9a-f]{64}$")) |

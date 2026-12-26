@@ -9,18 +9,23 @@
 namespace fs = std::filesystem;
 namespace {
 bool selected_kernel(const std::string& input) {
-    const bool unstable = input.size() > 9 && input.compare(input.size() - 9, 9, "-unstable") == 0;
-    const auto release = unstable ? input.substr(0, input.size() - 9) :
-        input.size() > 4 && input.compare(input.size() - 4, 4, "-kvm") == 0 ? input.substr(0, input.size() - 4) : input;
+    if (input.size() >= 128) return false;
+    std::string release = input;
+    for (const std::string tag : {"-senemos-development", "-senemos", "-unstable", "-kvm"}) {
+        if (release.size() > tag.size() && release.compare(release.size() - tag.size(), tag.size(), tag) == 0) {
+            release.resize(release.size() - tag.size());
+            break;
+        }
+    }
     const auto dash = release.find('-');
-    if (release.size() < 128 && (release.rfind("7.2.", 0) == 0 || release.rfind("7.3.", 0) == 0) && dash > 4 && dash != std::string::npos) {
+    if (release.size() < 128 && (release.rfind("7.2.", 0) == 0 || release.rfind("7.3.", 0) == 0 || release.rfind("7.4.", 0) == 0) && dash > 4 && dash != std::string::npos) {
         const auto patch = release.substr(4, dash - 4);
         const auto revision = release.substr(dash + 1);
-        if (!revision.empty() && ((release.rfind("7.3.", 0) == 0 && patch == "0") || patch.front() != '0') && revision.front() != '0' &&
+        if (!revision.empty() && ((release.rfind("7.2.", 0) != 0 && patch == "0") || patch.front() != '0') && revision.front() != '0' &&
             patch.find_first_not_of("0123456789") == std::string::npos &&
             revision.find_first_not_of("0123456789") == std::string::npos) return true;
     }
-    if (unstable) return false;
+    if (release != input) return false;
     for (const std::string version : {"7.2.9", "7.2.10"}) {
         if (release == version + "-senemos-uke") return true;
         const auto prefix = version + "-senemos.";
