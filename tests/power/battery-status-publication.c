@@ -20,7 +20,7 @@ struct qcom_battmgr_uke_transaction {
 };
 struct qcom_battmgr {
     struct pmic_glink_session client;
-    struct work_struct protection_event_work;
+    struct work_struct protection_event_work, pen_event_work;
     int variant, lock, error, dev, ack, initial_service_wait, charge_screen_nb;
     bool service_up, initial_service_done, charge_screen_registered;
     struct delayed_work battery_status_work;
@@ -101,7 +101,13 @@ static void power_supply_changed(struct power_supply *battery)
     battery->last_status = battery->status;
 }
 
-static unsigned protection_events, refreshes;
+static unsigned protection_events, pen_events, refreshes;
+static void uke_queue_pen_event(struct qcom_battmgr *b)
+{
+    assert(!held && b->variant == QCOM_BATTMGR_UKE);
+    pen_events++;
+}
+
 static void power_supply_refresh_status(struct power_supply *battery)
 {
     refreshes++;
@@ -173,7 +179,7 @@ static void test_lifecycle(void)
     notify(&battmgr, NOTIF_BAT_PROPERTY);
     notify(&battmgr, 0x50);
     notify(&battmgr, 0x10080);
-    assert(battery.count == 7);
+    assert(battery.count == 7 && pen_events == 1 && refreshes == 1);
     notify(&battmgr, NOTIF_USB_PROPERTY);
     notify(&battmgr, NOTIF_WLS_PROPERTY);
     assert(usb.count == 1 && wireless.count == 1 && protection_events == 1);
