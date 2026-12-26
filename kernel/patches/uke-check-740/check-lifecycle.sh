@@ -8,6 +8,8 @@ cd "$1"
 sha256sum --strict -c "$here/lifecycle.sha256"
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
+awk '$1 == "#define" && $2 ~ /^SWRM_VERSION_2_[01]_0$/ { print }' \
+    drivers/soundwire/qcom.c >"$work/swr-versions.h"
 while read -r path functions; do
     for name in $functions; do
         awk -v needle="^static [a-z]+ $name[(]" '

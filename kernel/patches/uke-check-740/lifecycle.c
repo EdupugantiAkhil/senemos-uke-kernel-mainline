@@ -93,7 +93,8 @@ static void pm_runtime_put(struct device *d)
 }
 #define pm_runtime_put_noidle pm_runtime_put
 
-enum { SWRM_VERSION_2_0_0 = 1, MASTER_ID_TX = 2, SWRM_COMP_SW_RESET = 3 };
+#include "swr-versions.h"
+enum { MASTER_ID_TX = 3, SWRM_COMP_SW_RESET = 1 };
 struct qcom_swrm_ctrl {
 	int version, irq, enumeration;
 	struct { int controller_id; } bus;
@@ -212,25 +213,36 @@ static void test_pas(void)
 	puts("PAS stop gates, 100 rail cycles and 8 domain cycles passed");
 }
 
-static void test_links(void)
+static void test_soundwire(unsigned int hw_version, bool supported)
 {
-	for (unsigned i = 0; i < 64; i++) {
+	for (unsigned i = 0; i < 32; i++) {
 		fitted = i & 1;
 		struct qcom_swrm_ctrl ctrl = {
-			.version = (i & 2) ? SWRM_VERSION_2_0_0 : 0,
-			.bus.controller_id = (i & 4) ? MASTER_ID_TX : 0,
+			.version = hw_version,
+			.bus.controller_id = (i & 2) ? MASTER_ID_TX : 2,
 			.reg_write = reset, .enumeration = 1, .irq = 1,
 		};
 		call = writes = 0;
-		init_first = (i & 8) ? -ETIMEDOUT : 0;
-		reset_error = (i & 16) ? -EIO : 0;
-		init_next = (i & 32) ? -ETIMEDOUT : 0;
-		bool retry = (i & 15) == 15;
+		init_first = (i & 4) ? -ETIMEDOUT : 0;
+		reset_error = (i & 8) ? -EIO : 0;
+		init_next = (i & 16) ? -ETIMEDOUT : 0;
+		bool retry = supported && (i & 7) == 7;
 		int expected = retry ? (reset_error ? reset_error : init_next) : 0;
 		assert(qcom_swrm_init_at_probe(&ctrl) == expected);
 		assert(!irq_depth && writes == retry);
 		assert(call == 1U + (retry && !reset_error));
 	}
+}
+
+static void test_links(void)
+{
+	/* Hardware version register, independent of the DT compatible. */
+	test_soundwire(0x02010000, true);
+	test_soundwire(0x02000000, true);
+	test_soundwire(0x01070000, false);
+	test_soundwire(0x02000001, false);
+	test_soundwire(0x02010001, false);
+	test_soundwire(0x03010000, false);
 	for (unsigned i = 0; i < 64; i++) {
 		struct device_node node = { .name = (i & 2) ? "xiaomi,uke-typec-pmic-glink" : "" };
 		struct device dev = { .of_node = &node };
@@ -253,7 +265,7 @@ static void test_links(void)
 		soc = i & 2;
 		assert(qcom_geni_serial_uke_bt(&np, !!(i & 16), i & 32) == (i == 31));
 	}
-	puts("SoundWire, UCSI and GENI Bluetooth 64 cases each passed");
+	puts("SoundWire 192 cases, UCSI and GENI Bluetooth 64 cases each passed");
 }
 
 static void test_cci(void)
