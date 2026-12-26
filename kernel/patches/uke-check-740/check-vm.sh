@@ -4,8 +4,10 @@ set -euo pipefail
 umask 077
 here=$(cd "$(dirname "$0")" && pwd)
 appnodes=0
+general=0
 case ${2:-} in
     --appnodes) appnodes=1 ;;
+    --general) general=1 ;;
     "") ;;
     *) exit 2 ;;
 esac
@@ -46,6 +48,26 @@ need_module() {
 need_module msm
 for item in qcom_stats llcc-qcom qcom-sm7675-llcc-pmu ufs-qcom phy-qcom-qmp-ufs dispcc-sm8550 snd-compress snd-soc-hdmi-codec q6apm-dai q6apm-lpass-dais q6prm q6prm-clocks snd-soc-qcom-sdw snd-soc-lpass-rx-macro snd-soc-lpass-wsa-macro snd-soc-lpass-tx-macro snd-soc-lpass-va-macro fastrpc i2c-qcom-cci i2c-qcom-geni ir-spi phy-qcom-qmp-combo typec_ucsi ucsi_glink wcd939x-uke-typec snd-soc-wcd939x-sdw pinctrl-lpass-lpi pinctrl-palawan-lpass-lpi soundwire-qcom uke-audio-card qcom-iris sm7675-eva snd-q6apm hci_uart qcom_q6v5_pas;do need_module "$item";done
 extra=()
+if ((general)); then
+    bash "$here/check-general.sh" "$image_dir/config"
+    bash "$here/../../../tools/build/verify-image-config.sh" "$image_dir/Image" "$image_dir/config"
+    for item in nls_utf8 cifs isofs udf wacom sch_cake ipvlan vxlan usb_f_midi2 ath11k; do
+        need_module "$item"
+    done
+    modinfo -F alias root/wacom.ko | grep -i 'v0000056a' >/dev/null
+    echo "PASS Wacom HID alias"
+    cp "$here/vm-general.c" .
+    mkdir -p root/{dev,proc,security,config,mnt}
+    if [[ -n ${UKE_ISO_FIXTURE:-} ]]; then
+        [[ -f $UKE_ISO_FIXTURE && $(stat -Lc%s "$UKE_ISO_FIXTURE") -le 8388608 ]]
+        cp "$UKE_ISO_FIXTURE" root/test.iso
+    else
+        mkdir iso
+        printf UKE > iso/test.txt
+        genisoimage -quiet -R -o root/test.iso iso
+    fi
+    mkudffs --new-file --blocksize=2048 --media-type=hd --label=UKE root/test.udf 4096 >/dev/null
+fi
 if ((appnodes)); then
     for item in ch341 pl2303 ftdi_sio cp210x cdc_wdm cdc_mbim qmi_wwan usblp \
         snd_usb_audio snd_seq_ump_client sr_mod usbmon vkms qaic v4l2loopback uvcvideo \
@@ -92,6 +114,8 @@ static const char *const modules[] = {
 
 #if APPNODES
 #include "vm-appnodes.c"
+#elif GENERAL
+#include "vm-general.c"
 #endif
 
 int main(void)
@@ -117,6 +141,9 @@ int main(void)
 #if APPNODES
     if (appnodes())
         goto fail;
+#elif GENERAL
+    if (general())
+        goto fail;
 #endif
     puts("PASS ARM64 kernel and selected signed driver modules");
     goto shutdown;
@@ -129,7 +156,7 @@ shutdown:
 }
 C
 clang --target=aarch64-redhat-linux --sysroot="$SENEMOS_ARM64_ROOT" -fuse-ld=lld \
-    -static -Wall -Wextra -Werror -O2 -DAPPNODES="$appnodes" init.c -o root/sbin/init
+    -static -Wall -Wextra -Werror -O2 -DAPPNODES="$appnodes" -DGENERAL="$general" init.c -o root/sbin/init
 truncate -s 224M system.raw
 sfdisk -q --sector-size 4096 system.raw <<'GPT'
 label: gpt
@@ -175,6 +202,10 @@ if ((appnodes)); then
     grep -aF 'PASS ' serial.log || :
 else
     run_vm </dev/null || { tail -55 serial.log; exit 1; }
+fi
+if ((general)); then
+    grep -aF "PASS " serial.log || :
+    grep -aqF "PASS CAKE root qdisc" serial.log || { tail -45 serial.log; exit 1; }
 fi
 grep -aF "Loaded /" serial.log
 test "$(grep -acF "Loaded /" serial.log)" = "$(wc -l <modules.inc)"

@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-2.0-only
 # Run a single test on a previously inspected and accepted Dev boot.
 set -euo pipefail
-[[ $# == 3 && $1 =~ ^7\.4\.[0-9]+-[1-9][0-9]*-unstable$ && $2 =~ ^[a-f0-9]{12}$ ]]
+[[ $# == 3 && $1 =~ ^7\.4\.[0-9]+-[1-9][0-9]*-(unstable|senemos-development)$ && $2 =~ ^[a-f0-9]{12}$ ]]
 release=$1 boot=$2
 [[ $EUID == 0 ]]
 export LC_ALL=C
@@ -23,6 +23,22 @@ for t in /sys/class/thermal/thermal_zone*/type;do if grep -qE '^(gpu|cpu|camera)
 ulimit -c 0
 [[ $(cat /proc/sys/kernel/tainted) == 4 ]]
 start=$(date +%s)
+test_general() {
+    local mod path
+    grep -Eq '(^|,)landlock(,|$)' /sys/kernel/security/lsm
+    grep -Eq '(^|,)selinux(,|$)' /sys/kernel/security/lsm
+    test "$(cat /sys/fs/selinux/enforce)" = 1
+    test "$(cat /proc/sys/net/mptcp/enabled)" = 1
+    for mod in cifs isofs udf wacom sch_cake ipvlan vxlan usb_f_midi2 nls_utf8; do
+        test -n "$(modinfo -F signer "$mod")"
+        [[ $(modinfo -F vermagic "$mod") == "$release "* ]]
+    done
+    for path in /sys/class/devfreq/1d84000.ufshc /sys/class/devfreq/3d00000.qcom,kgsl-3d0; do
+        test "$(cat "$path/timer")" = deferrable
+    done
+    test "$(cat /sys/module/ath11k/parameters/uke_mon_backoff)" = Y
+    echo "PASS general interfaces and initial power settings"
+}
 test_appnodes() {
     local path raw maker name expected observed count=0
     local -a values
@@ -167,6 +183,7 @@ run() {
     after
 }
 case "$3" in
+    general) test_general ;;
     appnodes) test_appnodes ;;
     ssc) test_ssc ;;
     display) test_display ;;

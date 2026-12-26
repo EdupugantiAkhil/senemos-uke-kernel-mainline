@@ -71,3 +71,31 @@ diagnostic while another test owns the device.
 * The accelerator class supports compatible QAIC PCIe cards. The onboard
   Hexagon path uses FastRPC. Gunyah requires a registered resource manager.
   Retain distro device permissions and application sandbox policy.
+
+## General Fedora support
+
+The cumulative 7.4 configuration producer `tools/build/prepare-uke-appnodes.sh`
+also applies `uke-general.config`. Landlock starts in the default LSM list.
+Applications opt into restrictions. Keep SELinux enabled. The kernel SMB
+client accepts SMB 2.1 and later. No share is mounted at boot. ISO 9660,
+UDF, Wacom, CAKE, IPVLAN, VXLAN and the MIDI 2.0 gadget function use modules.
+MPTCP is available to requesting sockets. The default traffic scheduler,
+routing and USB composition are unchanged.
+
+Use `check-general.sh FINAL_CONFIG` after olddefconfig. Run the existing
+`check-vm.sh DEVELOPMENT_OUTPUT --general` for a separate ARM64 guest.
+The PC needs mkudffs and genisoimage, or set `UKE_ISO_FIXTURE` to an
+absolute path to a small ISO with a root file test.txt containing UKE.
+The guest has no external network or real USB device. Test an authorized
+SMB share, a supported Wacom peripheral, simultaneous MPTCP paths and
+MIDI events with a physical host separately.
+
+Run `check-idle-timers.sh`, `check-wifi-idle.sh` and `check-wifi-suspend.sh`
+with the Linux source path. The Uke Adreno and UFS devfreq monitors use
+deferrable sampling with the same nominal intervals. The standard timer
+attribute exposes the mode. The WCN6750 status timer uses the longer
+interval only for a single associated power-saving station after empty
+polls. The ath11k `uke_mon_backoff` switch restores the baseline at zero.
+Retain existing firmware, OPPs, wake sources and thermal limits. Compare
+suspend success, frame pacing, storage latency and Wi-Fi burst losses
+against the matched baseline before promotion.
