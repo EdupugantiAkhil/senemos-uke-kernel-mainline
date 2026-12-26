@@ -65,14 +65,14 @@ trap 'find "$output" -maxdepth 1 -type f -delete; rmdir -- "$output"' EXIT
 if [[ -n ${receipt:-} ]]; then
     expected=$(jq -er '.boot.initramfs_sha256 | select(test("^[a-f0-9]{64}$"))' "$receipt")
     initramfs_size=$(jq -er '.boot.initramfs_bytes | select(. > 0 and . <= 67108864 and . == floor)' "$receipt")
-    # The unified build uses Linux gzip -n -9. The complete hash identifies
-    # the initramfs among the embedded streams with the same header.
-    printf '\037\213\010\000\000\000\000\000\002\003' > "$output/.gzip-header"
-    mapfile -t matches < <(grep -Faob -f "$output/.gzip-header" "$image" | cut -d: -f1 | head -n65)
-    ((${#matches[@]} > 0 && ${#matches[@]} <= 64)) || fail "Unexpected candidate count for embedded gzip"
+    # Identify gzip and XZ CRC32 candidates, then match the full digest.
+    printf '\037\213\010\000\000\000\000\000\002\003' > "$output/.archive-headers"
+    printf '\n\3757zXZ\000\000\001' >> "$output/.archive-headers"
+    mapfile -t matches < <(grep -Faob -f "$output/.archive-headers" "$image" | cut -d: -f1 | head -n65)
+    ((${#matches[@]} > 0 && ${#matches[@]} <= 64)) || fail "Unexpected candidate count for embedded initramfs"
     data_offset=
     for offset in "${matches[@]}"; do
-        [[ $offset =~ ^[0-9]{1,10}$ ]] || fail "Invalid gzip candidate offset"
+        [[ $offset =~ ^[0-9]{1,10}$ ]] || fail "Invalid archive candidate offset"
         ((offset >= kernel_at + 64 && offset + initramfs_size <= kernel_end)) || continue
         digest=$(dd if="$image" iflag=skip_bytes,count_bytes skip="$offset" count="$initramfs_size" \
             status=none | sha256sum)
@@ -82,7 +82,7 @@ if [[ -n ${receipt:-} ]]; then
         fi
     done
     [[ -n $data_offset ]] || fail "No embedded archive matches the receipt"
-    rm -f -- "$output/.gzip-header"
+    rm -f -- "$output/.archive-headers"
 else
     text_address=$(symbol _text)
     initramfs_address=$(symbol __initramfs_start)
@@ -97,17 +97,25 @@ else
         initramfs_size <= size_offset - data_offset && data_offset + initramfs_size <= kernel_size)) ||
         fail "Embedded initramfs length exceeds the Image"
 fi
-dd if="$image" of="$output/initramfs.cpio.gz" iflag=skip_bytes,count_bytes \
+magic=$(od -An -v -N8 -j "$((kernel_at + data_offset))" -tx1 -- "$image" | tr -d '[:space:]')
+case $magic in
+    fd377a585a000001) suffix=xz; decoder=(xz --format=xz --memlimit-decompress=16MiB) ;;
+    1f8b08*) suffix=gz; decoder=(gzip) ;;
+    *) fail "Unsupported embedded initramfs format" ;;
+esac
+unset XZ_DEFAULTS XZ_OPT
+archive=$output/initramfs.cpio.$suffix
+dd if="$image" of="$archive" iflag=skip_bytes,count_bytes \
     skip="$((kernel_at + data_offset))" count="$initramfs_size" status=none
-[[ $(stat -c %s -- "$output/initramfs.cpio.gz") == "$initramfs_size" ]] ||
+[[ $(stat -c %s -- "$archive") == "$initramfs_size" ]] ||
     fail "Short read from embedded initramfs"
-gzip -dc -- "$output/initramfs.cpio.gz" |
+"${decoder[@]}" -dc -- "$archive" |
     cpio -itv --numeric-uid-gid --quiet > "$output/initramfs-inventory.txt"
 
 boot_hash=$(sha256sum < "$image")
 kernel_hash=$(dd if="$image" iflag=skip_bytes,count_bytes skip="$kernel_at" count="$kernel_size" \
     status=none | sha256sum)
-initramfs_hash=$(sha256sum < "$output/initramfs.cpio.gz")
+initramfs_hash=$(sha256sum < "$archive")
 jq -n \
     --arg boot_sha256 "${boot_hash%% *}" --arg kernel_sha256 "${kernel_hash%% *}" \
     --arg initramfs_sha256 "${initramfs_hash%% *}" \

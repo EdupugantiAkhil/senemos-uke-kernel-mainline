@@ -4,6 +4,7 @@
 set -Eeuo pipefail
 export LC_ALL=C
 umask 077
+unset XZ_OPT XZ_DEFAULTS
 [[ $# == 4 ]] || {
     echo "Usage: ${0##*/} BOOT_IMAGE_TOOL LINUX_TREE BUILD_OUTPUT SHARED_ANDROID_OUTPUT" >&2
     exit 2
@@ -37,8 +38,15 @@ boot=$out/senemos-uke-unified.boot.img
 "$packer" extract "$boot" "$work/Image.readback"
 cmp -- "$image" "$work/Image.readback"
 bash "$repo/tools/build/inspect-embedded-initramfs.sh" "$boot" "$build/System.map" "$work/cpio"
-cmp -- "$build/boot-initramfs.cpio.gz" "$work/cpio/initramfs.cpio.gz"
-gzip -dc "$work/cpio/initramfs.cpio.gz" |
+if [[ -f $work/cpio/initramfs.cpio.xz ]]; then
+    suffix=xz
+    decoder=(xz --format=xz --memlimit-decompress=16MiB)
+else
+    suffix=gz
+    decoder=(gzip)
+fi
+cmp -- "$build/boot-initramfs.cpio.$suffix" "$work/cpio/initramfs.cpio.$suffix"
+"${decoder[@]}" -dc "$work/cpio/initramfs.cpio.$suffix" |
     cpio -i --quiet --to-stdout usr/lib/uke-shared-android/first-stage.cpio.gz > "$work/android.cpio.gz"
 cmp -- "$work/android.cpio.gz" "$android/fragment/usr/lib/uke-shared-android/first-stage.cpio.gz"
 
