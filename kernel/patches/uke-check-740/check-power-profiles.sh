@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: GPL-2.0-only
 # Compile the exact policy functions with finite synthetic device tables.
 set -euo pipefail
+ulimit -c 0
 src=$(realpath -e "$1")
 qcom=$src/drivers/soc/qcom
 profile=$qcom/uke-platform-profile.c
@@ -39,12 +40,69 @@ struct ath11k { struct {struct { int dynamic_ps_timeout; } conf;} *hw; };
 struct ath11k_vif {struct ath11k *ar; bool vif;};
 #define ath11k_mac_uke_beacon_filter_station(ar,vif) (vif)
 static int mode;
-#define qcom_uke_power_mode() mode
+static int qcom_uke_power_mode(void) { return mode; }
 C
 sed -n '/^enum uke_power_mode {/,/^};/p' "$src/include/linux/soc/qcom/uke-platform-profile.h" >>test.c
 extract "$profile" uke_saver_limit
 extract "$qcom/uke-memlat.c" uke_map_vote
 extract "$src/drivers/net/wireless/ath/ath11k/mac.c" ath11k_uke_ps_timeout
+cat >>test.c <<'C'
+#define SD_ASYM_CPUCAPACITY 1
+#define SCHED_NORMAL 0
+struct task_struct { int mm, policy, nice, cpus_ptr; };
+struct sched_domain { int flags, mask; };
+static int active, idle, fits;
+static unsigned long capacity[] = {300, 650, 650, 1024}, actual[4];
+#define arch_scale_cpu_capacity(cpu) capacity[cpu]
+#define get_actual_cpu_capacity(cpu) actual[cpu]
+#define task_nice(p) ((p)->nice)
+#define sched_domain_span(sd) ((sd)->mask)
+#define for_each_cpu_and(cpu,d,a) for(cpu=0;cpu<4;cpu++) if ((d)&(a)&(1<<cpu))
+#define cpu_active(cpu) (active&(1<<cpu))
+#define available_idle_cpu(cpu) (idle&(1<<cpu))
+#define task_fits_cpu(p,cpu) (fits&(1<<cpu))
+#define max(x,y) ((x)>(y)?(x):(y))
+#define map_util_perf(x) ((x)+((x)>>2))
+C
+extract "$src/kernel/sched/fair.c" uke_exec_cpu
+sed -n '/^unsigned long sugov_effective_cpu_perf(/,/^}/p' "$src/kernel/sched/cpufreq_schedutil.c" >>test.c
+cat >>test.c <<'C'
+static void test_scheduler(void)
+{
+    struct task_struct task={1,0,0,15};
+    struct sched_domain domain={1,15};
+    for(int i=0;i<4;i++) actual[i]=capacity[i];
+    for (int m=0;m<=2;m++) {
+        mode=m;
+        assert(!sugov_effective_cpu_perf(0,0,0,1024));
+        assert(sugov_effective_cpu_perf(0,0,100,1024)==100);
+        assert(sugov_effective_cpu_perf(0,1024,0,500)==500);
+        assert(sugov_effective_cpu_perf(0,400,0,1024)==
+               (m==UKE_BALANCED ? 500 : m==UKE_SAVER ? 450 : 600));
+        for(int mask=0;mask<16;mask++) for(idle=0;idle<16;idle++)
+        for(active=0;active<16;active++) for(fits=0;fits<16;fits++) {
+            task.cpus_ptr=mask|2;
+            int allowed=task.cpus_ptr & idle & active & fits;
+            int dest=uke_exec_cpu(&task,&domain,1);
+            int expected=m==UKE_SAVER && (allowed&1) ? 0 :
+                         m==UKE_PERFORMANCE && (allowed&8) ? 3 : 1;
+            assert(dest==expected);
+        }
+    }
+    active=idle=fits=task.cpus_ptr=15;
+    actual[3]=100;
+    mode=UKE_PERFORMANCE;
+    assert(uke_exec_cpu(&task,&domain,1)==1);
+    mode=UKE_SAVER;
+    assert(uke_exec_cpu(&task,&domain,1)==0);
+    domain.mask=14;
+    assert(uke_exec_cpu(&task,&domain,1)==1);
+    domain.mask=15;
+    task.nice=5;
+    assert(uke_exec_cpu(&task,&domain,1)==1);
+    puts("PASS launch placement, thermal pressure, domain, idle, fit and utilization bounds");
+}
+C
 cat >>test.c <<'C'
 #define UKE_POLICIES 3
 #define dev_err(...) ((void)0)
@@ -79,6 +137,7 @@ extract "$profile" uke_profile_transaction
 cat >>test.c <<'C'
 int main(void)
 {
+    test_scheduler();
     struct cpufreq_frequency_table table[] = {{100},{900},{700},{800},{1000},{0}};
     struct cpufreq_policy p = {0, {100,1000}, table};
     assert(uke_saver_limit(&p) == 800);
