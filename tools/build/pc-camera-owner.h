@@ -24,6 +24,7 @@ static struct platform_device cam_dev = { { &nodes[1] } };
 static struct rproc remote;
 static struct hwspinlock locks[2];
 static int refs, maps, writes;
+static bool local_in_use;
 static bool drop_status;
 static enum {
 	OK, BAD_TOPOLOGY, NO_CAMERA, NO_REMOTE, BAD_LOCK, NO_LOCK, NO_SYNX,
@@ -34,7 +35,7 @@ static void check_exclusion(void)
 {
 	assert(ipc_dev.dev.locked && cam_dev.dev.locked && remote.lock);
 	assert(!cam_dev.dev.driver && !remote.state && !remote.power);
-	assert(locks[0].acquired && locks[1].acquired && maps == 1);
+	assert(locks[0].acquired && locks[1].acquired && maps == !local_in_use);
 	writes++;
 }
 
@@ -121,6 +122,7 @@ static bool device_trylock(struct device *dev)
 
 static void *ioremap_wc(u32 addr, u32 size)
 {
+	assert(!local_in_use);
 	assert(addr == EVA_IPC_BASE && size == RAM && !maps);
 	if (fault == MAP_FAILED)
 		return NULL;
@@ -145,6 +147,11 @@ static void *ioremap_wc(u32 addr, u32 size)
 
 #include "uke-eva-ipc.h"
 #include "eva-owner.h"
+
+#ifdef TEST_EVA_LOCAL
+#define eva_ipc_start(dev, check) eva_ipc_start(dev, check, NULL)
+#define eva_ipc_ack(dev) eva_ipc_ack(dev, NULL)
+#endif
 
 static void owner_test(int expected)
 {
@@ -254,6 +261,7 @@ static void exercise_owner(void)
  */
 struct device_attribute;
 struct sm7675_eva_native {
+	struct { void *local_ipc; } dma;
 	bool held, owner_lock, link_initialized;
 	int dme_completed, dme_result, init_result, stop_result, dme_stats[2];
 };
@@ -262,8 +270,37 @@ static bool respond;
 static int power_ons, finishes, sessions, pairs;
 static char video_byte;
 
+#ifdef TEST_EVA_LOCAL
+#undef eva_ipc_start
+#undef eva_ipc_ack
+#define __force
+static u32 scratch[RAM / 4];
+static bool dirty;
+static int allocate_ipc(bool local)
+{
+	assert(!local_in_use && !trial.dma.local_ipc);
+	if (local) {
+		memset(scratch, 0, RAM);
+		scratch[RAM / 4 - 1] = dirty;
+		trial.dma.local_ipc = scratch;
+		local_in_use = true;
+	}
+	return 0;
+}
+#endif
+
 static int peer_start(void)
 {
+#ifdef TEST_EVA_LOCAL
+	if (local_in_use) {
+		u32 *channel = scratch + (FIRST + PART * 2) / 4;
+
+		assert(!fixture_owner.published && channel[7] == 1 && !maps);
+		if (respond)
+			channel[7] = 2;
+		return 0;
+	}
+#endif
 	if (respond) {
 		assert(fixture_owner.published && partition(2)[7] == 1);
 		partition(2)[7] = 2;
@@ -275,11 +312,17 @@ static void sm7675_eva_finish(struct sm7675_eva_native *eva)
 {
 	assert(eva->held && eva->owner_lock);
 	eva->held = eva->link_initialized = false;
+	eva->dma.local_ipc = NULL;
+	local_in_use = false;
 	finishes++;
 }
 
 #define uke_eva_pas_stage_image(...) 0
+#ifdef TEST_EVA_LOCAL
+#define uke_eva_dma_prepare(d, dev, pool, local) allocate_ipc(local)
+#else
 #define uke_eva_dma_prepare(...) 0
+#endif
 #define uke_eva_vpu5_init(...) 0
 #define uke_eva_power_on(...) (power_ons++, 0)
 #define uke_eva_vpu5_arm_irqs(...) 0
@@ -380,6 +423,41 @@ static void exercise_session_gate(void)
 	run_command("run-dme-pair", 0);
 	run_command("run-dme-video", 0);
 	assert(pairs == 2 && trial.dme_result == 0);
+#ifdef TEST_EVA_LOCAL
+	static u32 foreign[RAM / 4];
+
+	run_command("run-local-init", -EBUSY);
+	fixture_owner.published = false;
+	memset(image, 0xa5, RAM);
+	memcpy(foreign, image, RAM);
+	int old_power = power_ons;
+	remote.state = 1;
+	run_command("run-local-init", -EBUSY);
+	remote.state = 0;
+	fault = SYNX_BUSY;
+	run_command("run-local-session", -EBUSY);
+	fault = LOCK_BUSY;
+	run_command("run-local-dme-pair", -EBUSY);
+	fault = OK;
+	dirty = true;
+	run_command("run-local-init", -EBUSY);
+	dirty = false;
+	assert(power_ons == old_power);
+	respond = false;
+	run_command("run-local-init", -ENOLINK);
+	run_command("run-local-session", -ENOLINK);
+	run_command("run-local-dme-pair", -ENOLINK);
+	assert(sessions == 1 && pairs == 2);
+	respond = true;
+	run_command("run-local-init", 0);
+	run_command("run-local-session", 0);
+	run_command("run-local-dme-pair", 0);
+	respond = false;
+	run_command("run-local-session", -ENOLINK);
+	assert(sessions == 2 && pairs == 3 && !fixture_owner.published);
+	assert(!local_in_use && !memcmp(foreign, image, RAM));
+	puts("Local CVP: exclusive peers, no shared access, fresh ACK and DME gates passed");
+#endif
 	memset(image, 0, RAM);
 	puts("SYS_INIT isolation and session, DME pair and video entry gates passed");
 }
