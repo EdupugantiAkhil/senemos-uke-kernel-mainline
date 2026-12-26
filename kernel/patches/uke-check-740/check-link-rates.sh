@@ -28,7 +28,6 @@ struct dwc3 {
 };
 struct of_phandle_args {struct device_node *np; int args_count, args[1];};
 static int faults, refs;
-static bool uke_gen2;
 static bool of_device_is_compatible(struct device_node *n, const char *s)
 {
  if(n==&port) return n->valid && !strcmp(s,"qcom,sm7675-dwc3-typec");
@@ -55,6 +54,8 @@ C
 grep -E '^#define (DWC31_IP[[:space:]]|DWC31_REVISION_190A|DWC3_GHWPARAMS0_MODE\(|DWC3_GHWPARAMS0_MODE_DRD|DWC3_GHWPARAMS3_SSPHY_IFC\(|DWC3_GHWPARAMS3_SSPHY_IFC_GEN2)' "$usb/core.h" >> test.c
 sed -n '/^#define DWC3_IP_IS(/,+1p; /^#define DWC3_VER_IS(/,+1p' "$usb/core.h" >>test.c
 grep '^#define QMP_USB43DP_USB3_PHY' "$tree/include/dt-bindings/phy/phy-qcom-qmp.h" >>test.c
+grep -E "^static bool uke_gen2( = true)?;" "$usb/core.c" >>test.c
+grep -Fxq "module_param(uke_gen2, bool, 0400);" "$usb/core.c"
 sed -n '/^static bool dwc3_uke_gen2_allowed(/,/^}/p' "$usb/core.c" >>test.c
 grep -E '^#define (DWC3_LLUCTL\(|DWC3_LLUCTL_FORCE_GEN1|DWC3_GHWPARAMS0_MODE_GADGET)' "$usb/core.h" >>test.c
 cat >>test.c <<'C'
@@ -96,9 +97,10 @@ cat >>test.c <<'C'
 };
 int main(void)
 {
+ assert(uke_gen2); /* The matched controller must work without a module override. */
  for (int i=0;i<262144;i++) {
   faults=i&127;
-  port.valid=!(i&128); phy.valid=!(i&256); uke_gen2=!(i&512);
+  port.valid=!(i&128); phy.valid=!(i&256); if (i) uke_gen2=!(i&512);
   struct dwc3 d={ &dev, 0x3331^(!!(i&1024)), 0x3139302a^(!!(i&2048)),
    i&4096?2:3, i&8192?2:1, i&16384?3:5, !!(i&32768),
    {0x4020400a^(!!(i&65536)),(i&131072)?0x10420085:0x10420086},false};
