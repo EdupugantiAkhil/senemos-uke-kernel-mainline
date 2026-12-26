@@ -11,17 +11,16 @@ iris=$1/drivers/media/platform/qcom/iris
 #include <errno.h>
 #include <stdbool.h>
 #include <stdint.h>
+#include <time.h>
+#include <linux/videodev2.h>
 
 typedef uint32_t u32;
 
 enum { BLUR_MODE, BLUR_RESOLUTION, ROTATION };
-enum { V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE = 10, V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE = 9 };
 enum { HFI_PORT_BITSTREAM = 4, HFI_PAYLOAD_U32_ENUM = 6, HFI_PAYLOAD_32_PACKED = 3 };
 enum { CAP_FLAG_CLIENT_SET = 32, HFI_HOST_FLAGS_NONE = 0 };
 
 struct platform_inst_fw_cap { int value; unsigned int flags; };
-struct v4l2_pix_format_mplane { u32 width, height; };
-struct v4l2_format { struct { struct v4l2_pix_format_mplane pix_mp; } fmt; };
 struct iris_inst;
 
 struct iris_hfi_session_ops {
@@ -38,10 +37,11 @@ struct iris_inst {
 
 static u32 calls, fail_on, ids[2], types[2], data[2];
 static u32 buffer_width, buffer_height;
+static bool expected_ten_bit;
 
 static u32 hfi_buffer_dpb_enc(u32 width, u32 height, bool ten_bit)
 {
-    assert(width && height && !ten_bit);
+    assert(width && height && ten_bit == expected_ten_bit);
     buffer_width = width;
     buffer_height = height;
     return 4096;
@@ -60,7 +60,7 @@ C
     sed -n '/^#define HFI_PROP_BLUR_/p' "$iris/iris_hfi_gen2_defines.h"
     sed -n '/^#define IRIS_BLUR_/p' "$iris/iris_platform_common.h"
     sed -n '/^static int iris_set_external_blur(/,/^}/p' "$iris/iris_ctrls.c"
-    sed -n '/^bool is_rotation_90_or_270(/,/^}/p' "$iris/iris_utils.c"
+    sed -n '/^bool iris_fmt_is_10bit(/,/^}/p; /^bool is_rotation_90_or_270(/,/^}/p' "$iris/iris_utils.c"
     sed -n '/^static inline u32 iris_vpu_enc_get_bitstream_width(/,/^}/p;
              /^static inline u32 iris_vpu_enc_get_bitstream_height(/,/^}/p;
              /^inline bool is_scaling_enabled(/,/^}/p;
@@ -71,7 +71,7 @@ C
 int main(void)
 {
     const struct iris_hfi_session_ops ops = { .session_set_property = packetize };
-    struct v4l2_format source = { .fmt.pix_mp = {1920, 1088} };
+    struct v4l2_format source = { .fmt.pix_mp = {1920, 1088, V4L2_PIX_FMT_NV12} };
     struct v4l2_format target = source;
     struct iris_inst inst = {
         .hfi_session_ops = &ops, .crop = {1920, 1080},
@@ -106,6 +106,10 @@ int main(void)
     assert(ids[0] == 0x0300014e && types[0] == HFI_PAYLOAD_U32_ENUM && data[0] == 1);
     assert(ids[1] == 0x0300014f && types[1] == HFI_PAYLOAD_32_PACKED && data[1] == valid);
     assert(iris_vpu_enc_vpss_size(&inst) == 4096 && buffer_width == 1920 && buffer_height == 1088);
+    expected_ten_bit = true;
+    source.fmt.pix_mp.pixelformat = V4L2_PIX_FMT_P010;
+    assert(iris_vpu_enc_vpss_size(&inst) == 4096);
+    source.fmt.pix_mp.pixelformat = V4L2_PIX_FMT_QC10C;
     inst.fw_caps[ROTATION].value = 90;
     assert(iris_vpu_enc_vpss_size(&inst) == 4096 && buffer_width == 1088 && buffer_height == 1920);
     inst.fw_caps[ROTATION].value = 270;
@@ -125,7 +129,7 @@ int main(void)
 C
 } > "$work/test.c"
 
-"$CC" -std=c11 -Wall -Wextra -Werror -fsanitize=undefined \
+"${CC:-gcc}" -std=c11 -Wall -Wextra -Werror -fsanitize=undefined \
     -fno-sanitize-recover=all "$work/test.c" -o "$work/test"
 "$work/test"
 printf 'Cliffs external blur packing, port, geometry, VPSS allocation and firmware error handling passed.\n'
