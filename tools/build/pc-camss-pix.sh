@@ -43,3 +43,18 @@ if [[ ${CC:-gcc} == *clang* ]]; then flags+=(-fsanitize-trap=undefined); fi
 "${CC:-gcc}" -std=gnu11 -O2 -Wall -Werror -UNDEBUG "${flags[@]}" \
     -I"$tmp" "$here/pc-camss-fault.c" -o "$tmp/fault"
 "$tmp/fault"
+
+sensor="$1/drivers/media/i2c/ov13b10.c"
+{
+    sed -n '/^static inline void ov_camera_interval(/,/^#endif/{ /^#endif/!p; }' "${sensor%/*}/ov-camera-frame-interval.h"
+    sed -n -E '/^static const struct ov13b10_mode supported_[24]_lanes_modes/,/^};/s/^.*\.regs = ([[:alnum:]_]+),/static const u8 \1[1] = {0};/p' "$sensor" | sort -u
+    sed -n '/^#define OV13B10_.*VTS/p; /^#define OV13B10_LINK_FREQ_.*MHZ/p
+            /^static u64 link_freq_to_pixel_rate(/,/^}/p
+            /^static const s64 link_freq_menu_items/,/^};/p
+            /^static const struct ov13b10_mode supported_[24]_lanes_modes/,/^};/p
+            /^static u32 ov13b10_default_vts(/,/^}/p
+            /^static int ov13b10_enum_frame_interval(/,/^}/p' "$sensor"
+} > "$tmp/sensor.inc"
+"${CC:-gcc}" -std=gnu11 -O2 -Wall -Werror -UNDEBUG "${flags[@]}" \
+    -I"$tmp" "$here/pc-ov13b10-timing.c" -o "$tmp/timing"
+"$tmp/timing"
