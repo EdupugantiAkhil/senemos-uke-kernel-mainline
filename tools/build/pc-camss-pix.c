@@ -15,7 +15,7 @@ typedef uint64_t u64;
 #define ARRAY_SIZE(a) (sizeof(a) / sizeof(*a))
 #define ALIGN(n, a) (((n) + (a) - 1) & ~((a) - 1))
 #define IS_ALIGNED(n, a) (!((n) & ((a) - 1)))
-#define roundup(n, a) ALIGN(n, a)
+#define roundup(n, a) (DIV_ROUND_UP(n, a) * (a))
 #define round_down(n, a) ((n) & ~((a) - 1))
 #define DIV_ROUND_UP(n, a) (((n) + (a) - 1) / (a))
 #define min_t(t, a, b) ((t)(a) < (t)(b) ? (t)(a) : (t)(b))
@@ -52,6 +52,55 @@ struct camss_buffer { u64 addr[3]; };
 	for ((i) = 0, (sg) = (t)->sgl; (i) < (t)->nents; ++(i), ++(sg))
 #define camss_format_get_bpl_alignment(f) 16
 #include "pix.inc"
+
+enum { DECODER, ENCODER };
+struct iris_inst {
+	int domain;
+	struct v4l2_format *fmt_dst, *fmt_src;
+};
+struct platform_inst_caps {
+	u32 min_frame_width, max_frame_width, min_frame_height, max_frame_height;
+	u32 max_mbpf, max_mbps, mb_cycles_vsp, mb_cycles_vpp, mb_cycles_fw;
+	u32 mb_cycles_fw_vpp, max_frame_rate, max_operating_rate;
+};
+#include "iris.inc"
+
+/*
+ * Check padded storage, independently of codec negotiation. In particular,
+ * matching QC10C math does not imply Main10 support on the running encoder.
+ */
+static void check_iris(u32 fourcc, const struct platform_inst_caps *caps,
+		       unsigned int *checked, unsigned int *rejected)
+{
+	struct v4l2_format f = { .type = V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE };
+	struct iris_inst encoder = { .domain = ENCODER, .fmt_src = &f };
+	struct v4l2_pix_format_mplane *p = &f.fmt.pix_mp;
+	const u32 widths[] = { 96, 128, 192, 208, 640, 1280, 1360, 1632, 1920,
+			       2048, 2064, 2304, 3072, 3264, 3840, 4096, 4208 };
+
+	p->pixelformat = fourcc;
+	for (unsigned int i = 0; i < ARRAY_SIZE(widths); ++i) {
+		for (u32 h = 96; h <= 4096; h += 2) {
+			struct camss_ife860_ubwc_layout layout;
+			u32 w = widths[i], width = w, height = h;
+			u32 pitch, bytes;
+
+			if (iris_venc_raw_geometry(caps, fourcc, &width, &height)) {
+				++*rejected;
+				continue;
+			}
+			assert(!camss_ife860_ubwc_layout(fourcc, w, h, &layout));
+			p->width = width;
+			p->height = height;
+			pitch = fourcc == V4L2_PIX_FMT_QC08C ? width : width * 4 / 3;
+			bytes = fourcc == V4L2_PIX_FMT_QC08C ?
+				iris_yuv_buffer_size_qc08c(&encoder) : iris_yuv_buffer_size_qc10c(&f);
+			assert(pitch == layout.plane[0].stride && pitch == layout.plane[1].stride);
+			assert(bytes == layout.sizeimage);
+			++*checked;
+		}
+	}
+}
 
 static unsigned int layouts, refusals;
 
@@ -191,6 +240,13 @@ int main(void)
 	const u32 rear[] = { 1566720, 1634304, 2379776 };
 	const u32 front[] = { 2996352, 3162112, 4308992 };
 
+	unsigned int checked = 0, rejected = 0;
+
+	check_iris(V4L2_PIX_FMT_QC08C, &sm7675_h264_enc_caps, &checked, &rejected);
+	check_iris(V4L2_PIX_FMT_QC08C, &sm7675_hevc_enc_caps, &checked, &rejected);
+	check_iris(V4L2_PIX_FMT_QC10C, &sm7675_hevc_enc_caps, &checked, &rejected);
+	assert(checked && rejected);
+	printf("Iris UBWC storage: %u matched pitches and sizes, %u outside caps\n", checked, rejected);
 	check_raw();
 	for (int i = 0; i < 3; i++) {
 		exercise(formats[i], 1360, 768, rear[i]);

@@ -17,6 +17,18 @@ sed -n -e '/^#define CAMSS_FRAME_MIN_WIDTH/,/^#define IFE860_UBWC_MIN_HEIGHT/p' 
        -e '/^static int video_fill_ife860_ubwc(/,/^}/p' \
        -e '/^static int camss_ife860_prepare(/,/^}/p' \
        -e '/^static int __video_try_fmt(/,/^}/p' "$cam/camss-video.c" > "$tmp/pix.inc"
+# Use the actual encoder's padded geometry, caps and plane-size calculations.
+iris=$(realpath -e "$cam/../iris")
+{
+    sed -n '/^#define PIXELS_4K/p; /^#define [YU].*_ALIGN/p; /^#define META_/p
+            /^static u32 iris_yuv_buffer_size_qc08c(/,/^}/p
+            /^u32 iris_yuv_buffer_size_qc10c(/,/^}/p' "$iris/iris_buffer.c"
+    sed -n '/^#define IRIS_ENC_RAW_.*_ALIGN/p' "$iris/iris_venc.h"
+    sed -n '/^#define NUM_MBS_PER_FRAME/,+1p' "$iris/iris_utils.h"
+    sed -n '/^bool iris_fmt_is_10bit(/,/^}/p' "$iris/iris_utils.c"
+    sed -n '/^#define SM7675_CAPS(/,/^}/p; /platform_inst_caps sm7675_.*_enc_caps =/,+1p' "$iris/iris_platform_sm7675.h"
+    sed -n '/^int iris_venc_raw_geometry(/,/^}/p' "$iris/iris_venc.c"
+} > "$tmp/iris.inc"
 flags=(-fsanitize=undefined -fno-sanitize-recover=all)
 if [[ ${CC:-gcc} == *clang* ]]; then flags+=(-fsanitize-trap=undefined); fi
 "${CC:-gcc}" -std=gnu11 -O2 -Wall -Werror -UNDEBUG "${flags[@]}" \
