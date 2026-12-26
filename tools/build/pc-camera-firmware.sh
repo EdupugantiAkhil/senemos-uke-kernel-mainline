@@ -146,11 +146,14 @@ if grep -q "^static int eva_ipc_start(" "$media/sm7675-eva-platform.c"; then
     sed -n '/^static int eva_ipc_claim(/,/^}/p
             /^static int eva_ipc_start(.*)$/,/^}/p
             /^static int eva_ipc_ack(.*)$/,/^}/p' "$media/sm7675-eva-platform.c" >eva-owner.h
-    sed -n '/^static int sm7675_eva_start(.*)$/,/^}/p
+    sed -n '/^static int sm7675_eva_start([^;]*$/,/^}/p
             /^static ssize_t selftest_store(/,/^}/p' "$media/sm7675-eva-platform.c" >eva-session.h
     owner_flags=(-DTEST_EVA_OWNER)
     if grep -Fq 'sysfs_streq(buf, "check-ipc")' "$media/sm7675-eva-platform.c"; then
         owner_flags+=(-DTEST_EVA_CHECK_IPC)
+    fi
+    if grep -Fq 'sysfs_streq(buf, "run-local-init")' "$media/sm7675-eva-platform.c"; then
+        owner_flags+=(-DTEST_EVA_LOCAL)
     fi
 fi
 "${CC:-cc}" -std=gnu11 -O2 -Wall -Werror "${owner_flags[@]}" -I. -I"$media" "$here/pc-camera-ipc.c" -o ipc
