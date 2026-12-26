@@ -99,3 +99,20 @@ polls. The ath11k `uke_mon_backoff` switch restores the baseline at zero.
 Retain existing firmware, OPPs, wake sources and thermal limits. Compare
 suspend success, frame pacing, storage latency and Wi-Fi burst losses
 against the matched baseline before promotion.
+
+## Touch interrupts
+
+Run `check-touch-irq.sh TREE` on the host to exercise the IRQ handler and
+THP decoder against synthetic SPI completions. The `--general` guest checks
+the signed touchscreen module and its parameter. On an approved tablet
+boot, `check-device.sh RELEASE BOOT touch-irq` samples ten seconds without
+changing settings. Keep the screen on at a fixed refresh rate. Compare
+matched windows with `nt36532_uke_touch.reuse_scan_page` disabled and enabled.
+The default is enabled. Setting the parameter to zero restores explicit
+addressing. DMA counts cover all GPI channels.
+With reuse enabled, both messages per accepted scan and GPI interrupts per
+touch IRQ must be below 1.5, halfway between one and two transfers.
+In input_stats, page_reuses counts completed
+direct reads and page_blocked reports fallback until firmware reinitialization.
+Verify first contact, drags, releases, pen input, panel cycling, suspend
+and gesture wake on hardware before promotion.

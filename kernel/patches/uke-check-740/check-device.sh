@@ -23,6 +23,64 @@ for t in /sys/class/thermal/thermal_zone*/type;do if grep -qE '^(gpu|cpu|camera)
 ulimit -c 0
 [[ $(cat /proc/sys/kernel/tainted) == 4 ]]
 start=$(date +%s)
+test_touch_irq() {
+    local spi=/sys/bus/spi/devices/spi1.0
+    local knob=/sys/module/nt36532_uke_touch/parameters/reuse_scan_page
+    local mode stats now touch dma key count online i
+    mode=$(<"$knob")
+    [[ $mode == Y || $mode == N ]]
+    online=$(</sys/devices/system/cpu/online)
+    local -A prev=() cur=()
+    local -a keys=(packets page_reuses messages errors io_errors recoveries checksum_retries spi_errors touch dma total)
+    for i in 0 1; do
+        if ((i)); then sleep 10; fi
+        [[ $(<"$knob") == "$mode" && $(</sys/devices/system/cpu/online) == "$online" ]]
+        grep -qx On /sys/class/drm/card*-DSI-*/dpms
+        stats=$(<"$spi/input_stats")
+        [[ " $stats " == *" ready=1 "* && " $stats " == *" irq_enabled=1 "* &&
+           " $stats " == *" fault=0 "* && " $stats " == *" page_blocked=0 "* ]]
+        read -r now _ </proc/uptime
+        cur[time]=$now
+        for key in packets page_reuses errors io_errors recoveries checksum_retries; do
+            [[ " $stats " =~ " $key="([0-9]+)" " ]]
+            cur[$key]=${BASH_REMATCH[1]}
+        done
+        cur[messages]=$(<"$spi/statistics/messages")
+        cur[spi_errors]=$(<"$spi/statistics/errors")
+        cur[total]=$(awk '$1=="intr" {print $2; exit}' /proc/stat)
+        read -r touch dma < <(awk '
+            $1=="CPU0" {cpus=NF}
+            $NF=="spi1.0" || $NF=="gpi-dma" {
+                for(i=2;i<=cpus+1;i++) count[$NF]+=$i
+            }
+            END {if(cpus && count["spi1.0"] && count["gpi-dma"])
+                     printf "%.0f %.0f\n",count["spi1.0"],count["gpi-dma"]}' /proc/interrupts)
+        cur[touch]=$touch
+        cur[dma]=$dma
+        if ((!i)); then
+            for key in time "${keys[@]}"; do prev[$key]=${cur[$key]}; done
+        fi
+    done
+    printf 'reuse_scan_page=%s\n' "$mode"
+    for key in "${keys[@]}"; do
+        [[ ${cur[$key]} =~ ^[0-9]+$ && ${prev[$key]} =~ ^[0-9]+$ ]]
+        count=$((cur[$key]-prev[$key]))
+        ((count >= 0))
+        awk -v key="$key" -v n="$count" -v a="${prev[time]}" -v b="${cur[time]}" \
+            'BEGIN {if(b<=a) exit 1; printf "%s delta=%d rate=%.2f/s\n",key,n,n/(b-a)}'
+        case $key in
+            errors|io_errors|recoveries|spi_errors) ((count == 0)) ;;
+            packets|touch|dma|messages) ((count > 0)) ;;
+            page_reuses) if [[ $mode == Y ]]; then ((count > 0)); else ((count == 0)); fi ;;
+        esac
+    done
+    if [[ $mode == Y ]]; then
+        ((2*(cur[messages]-prev[messages]) < 3*(cur[packets]-prev[packets]))) ||
+            { echo 'Expected below 1.5 messages per accepted scan' >&2; return 1; }
+        ((2*(cur[dma]-prev[dma]) < 3*(cur[touch]-prev[touch]))) ||
+            { echo 'GPI interrupts still at or above 1.5 per touch IRQ. Check other GPI clients.' >&2; return 1; }
+    fi
+}
 test_general() {
     local mod path
     grep -Eq '(^|,)landlock(,|$)' /sys/kernel/security/lsm
@@ -184,6 +242,7 @@ run() {
 }
 case "$3" in
     general) test_general ;;
+    touch-irq) test_touch_irq ;;
     appnodes) test_appnodes ;;
     ssc) test_ssc ;;
     display) test_display ;;

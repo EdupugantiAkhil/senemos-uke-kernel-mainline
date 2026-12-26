@@ -54,6 +54,8 @@ if ((general)); then
     for item in nls_utf8 cifs isofs udf wacom sch_cake ipvlan vxlan usb_f_midi2 ath11k; do
         need_module "$item"
     done
+    need_module nt36532-uke-touch
+    modinfo -F parmtype root/nt36532_uke_touch.ko | grep -Fx "reuse_scan_page:bool" > /dev/null
     modinfo -F alias root/wacom.ko | grep -i 'v0000056a' >/dev/null
     echo "PASS Wacom HID alias"
     cp "$here/vm-general.c" .
