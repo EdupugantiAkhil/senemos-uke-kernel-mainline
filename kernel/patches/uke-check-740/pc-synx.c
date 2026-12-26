@@ -37,7 +37,7 @@ typedef int atomic_t;
 #define dma_wmb() (stores++)
 #define dma_rmb() (loads++)
 #define ktime_get_ns() 10
-#define uke_fw_fastrpc_invoke(t, e) assert((t) == 10 && ++accounted == 1)
+#define uke_fw_fastrpc_invoke(t, e, ...) assert((t) == 10 && ++accounted == 1)
 
 struct dma_fence { const void *ops; int signals, status, lock, puts, removed; };
 struct dma_fence_cb { int unused; };
