@@ -1,0 +1,123 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/* Exercise the fitted context-fault path with in-memory queues and no MMIO. */
+#include <assert.h>
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <stdio.h>
+
+typedef uint32_t u32;
+typedef int64_t s64;
+struct notifier_block { int count; };
+struct iommu_domain { int id; };
+struct arm_smmu_context_fault_info { unsigned long iova; u32 fsynr, cbfrsynra; };
+struct uke_camera_master { u32 sid[1], mask; };
+static const struct uke_camera_master uke_camera_masters[] = { { { 0x800 }, 0x20 } };
+#define ARM_SMMU_CBFRSYNRA_SID 0xffff
+#define ARM_SMMU_CB_FSYNR0_WNR 0x10
+#define FIELD_GET(mask, v) ((mask) & (v))
+#define ARRAY_SIZE(a) (sizeof(a) / sizeof((a)[0]))
+#define VFE_OUTPUT_ON 6
+#define NOTIFY_DONE 0
+#define NOTIFY_OK 1
+#define WRITE_ONCE(a, b) ((a) = (b))
+#define container_of(p, type, field) ((type *)((char *)(p) - offsetof(type, field)))
+#define spin_lock_irqsave(l, f) do { (f) = 0; assert(!*(l)); *(l) = true; } while (0)
+#define spin_unlock_irqrestore(l, f) do { assert(!(f) && *(l)); *(l) = false; } while (0)
+#define lockdep_assert_held(l) assert(*(l))
+#define dev_err(dev, fmt, ...) do { observed = delta; reports++; } while (0)
+#define vb2_is_streaming(q) ((q)->running)
+#define vb2_queue_error(q) ((q)->errors++)
+struct vb2_queue { bool running; unsigned int errors; };
+struct camss_buffer { uint64_t addr[3]; };
+struct v4l2_pix_format_mplane { struct { u32 sizeimage; } plane_fmt[1]; };
+struct vfe_output {
+	int state, wm_num, stops;
+	struct camss_buffer *buf[2];
+	struct {
+		struct vb2_queue vb2_q;
+		struct { struct { struct v4l2_pix_format_mplane pix_mp; } fmt; } active_fmt;
+	} video_out;
+};
+struct vfe_line { bool dma_fault; unsigned num_outputs, id; struct vfe_output output[6]; };
+struct vfe_device;
+struct vfe_hw_ops {
+	void (*vfe_output_stop)(struct vfe_device *, struct vfe_output *);
+	void (*reg_update)(struct vfe_device *, unsigned);
+};
+struct resource { const struct vfe_hw_ops *hw_ops; unsigned line_num, vfe_num; };
+struct vfe_device { const struct resource *res; struct vfe_line line[4]; bool output_lock; int updates; };
+struct camss {
+	struct notifier_block fault_nb;
+	struct iommu_domain *dma_domain;
+	const struct resource *res;
+	struct vfe_device vfe[3];
+};
+static struct camss cam;
+static s64 observed;
+static unsigned reports;
+#define atomic_notifier_call_chain(head, value, data) camss_ife_write_fault(&cam.fault_nb, value, data)
+#include "fault.inc"
+
+static void stop(struct vfe_device *vfe, struct vfe_output *out)
+{
+	assert(vfe->output_lock);
+	out->stops++;
+}
+
+static void update(struct vfe_device *vfe, unsigned id)
+{
+	assert(vfe->output_lock && id == 3);
+	vfe->updates++;
+}
+
+static void exercise(unsigned sid, unsigned size, int offset)
+{
+	const struct vfe_hw_ops ops = { stop, update };
+	const struct resource res = { &ops, 4, 3 };
+	struct iommu_domain local = {}, other = {};
+	struct camss_buffer buf = { { 0x200000 } };
+	struct arm_smmu_context_fault_info f = { buf.addr[0] + size + offset, 0, sid };
+	struct vfe_line *line = &cam.vfe[1].line[3];
+
+	cam = (struct camss){ .res = &res, .dma_domain = &local };
+	for (unsigned i = 0; i < 3; i++)
+		cam.vfe[i].res = &res;
+	reports = 0;
+	line->id = 3;
+	line->num_outputs = 6;
+	line->output[0].video_out.active_fmt.fmt.pix_mp.plane_fmt[0].sizeimage = size;
+	line->output[0].buf[0] = &buf;
+	for (unsigned i = 0; i < 6; i++) {
+		line->output[i].state = i == 1 ? 0 : VFE_OUTPUT_ON;
+		line->output[i].wm_num = i != 4;
+		line->output[i].video_out.vb2_q.running = i != 1;
+	}
+	qcom_uke_smmu_notify_fault(&local, &f);
+	f.fsynr = 0xd0013;
+	qcom_uke_smmu_notify_fault(&other, &f);
+	f.cbfrsynra = 0x1860;
+	qcom_uke_smmu_notify_fault(&local, &f);
+	assert(!line->dma_fault && !reports && !cam.vfe[1].updates);
+	f.cbfrsynra = sid;
+	for (unsigned i = 0; i < 300; i++)
+		qcom_uke_smmu_notify_fault(&local, &f);
+	assert(reports == 1 && observed == offset && cam.vfe[1].updates == 1);
+	assert(line->dma_fault && line->output[0].buf[0] == &buf);
+	for (unsigned i = 0; i < 6; i++) {
+		assert(line->output[i].stops == (i != 1 && i != 4));
+		assert(line->output[i].video_out.vb2_q.errors == (i != 1));
+	}
+	for (unsigned i = 0; i < 3; i++)
+		for (unsigned j = 0; j < 4; j++)
+			assert(cam.vfe[i].line[j].dma_fault == (i == 1 && j == 3));
+}
+
+int main(void)
+{
+	for (int i = -1; i <= 1; i++) {
+		exercise(0x800, 1634304, i);
+		exercise(0x820, 3162112, i);
+	}
+	puts("IFE write fault: both SIDs, bounds, unrelated domain, repeated IRQs and queue errors passed");
+}

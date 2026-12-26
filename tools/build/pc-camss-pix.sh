@@ -22,3 +22,11 @@ if [[ ${CC:-gcc} == *clang* ]]; then flags+=(-fsanitize-trap=undefined); fi
 "${CC:-gcc}" -std=gnu11 -O2 -Wall -Werror -UNDEBUG "${flags[@]}" \
     -I"$tmp" "$here/pc-camss-pix.c" -o "$tmp/test"
 "$tmp/test"
+
+{
+    sed -n '/^static void vfe_fault_line(/,/^}/p; /^int camss_ife_write_fault(/,/^}/p' "$cam/camss-vfe.c"
+    sed -n '/^static void qcom_uke_smmu_notify_fault(/,/^}/p' "$1/drivers/iommu/arm/arm-smmu/arm-smmu-qcom.c"
+} > "$tmp/fault.inc"
+"${CC:-gcc}" -std=gnu11 -O2 -Wall -Werror -UNDEBUG "${flags[@]}" \
+    -I"$tmp" "$here/pc-camss-fault.c" -o "$tmp/fault"
+"$tmp/fault"
