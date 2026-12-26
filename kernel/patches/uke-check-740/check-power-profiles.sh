@@ -187,3 +187,118 @@ for cc in gcc clang; do
     gcc -fsanitize=undefined test.o -o test
     ./test
 done
+# Replay the simple_ondemand and BWMON paths with synthetic OPPs.
+cat >flow.c <<'C'
+#include <assert.h>
+#include <errno.h>
+#include <limits.h>
+#include <stdio.h>
+#include <stdbool.h>
+typedef int irqreturn_t;
+#define BIT(n) (1u<<(n))
+#define BWMON_IRQ_ENABLE_MASK (BIT(1)|BIT(3))
+#define IRQ_HANDLED 1
+#define IS_ERR(p) (!(p))
+#define PTR_ERR(p) (-ERANGE)
+#define min(x,y) ((x)<(y)?(x):(y))
+#define dev_err_ratelimited(...) ((void)0)
+#define trace_qcom_bwmon_update(...) ((void)0)
+#define bwmon_clear_counters(...) ((void)0)
+#define bwmon_clear_irq(...) ((void)0)
+#define bwmon_enable(b,m) ((b)->enabled=(m))
+#define bwmon_set_threshold(b,k,v) ((b)->threshold[k]=(v))
+enum {F_THRESHOLD_HIGH,F_THRESHOLD_MED};
+struct icc_bwmon {
+    unsigned int target_kbps, current_kbps, min_bw_kbps, max_bw_kbps, enabled;
+    int retry_opp, regs[2];
+    unsigned threshold[2];
+    void *dev;
+};
+struct dev_pm_opp { unsigned rate; int refs; };
+static struct dev_pm_opp levels[]={{100},{200},{400},{800}};
+static int refuse;
+static struct dev_pm_opp *pick(unsigned *rate, int step) {
+    for(int i=(step==1?0:3);i>=0 && i<4;i+=step) {
+        if(step==1 ? levels[i].rate>=*rate : levels[i].rate<=*rate) {
+            levels[i].refs++;
+            *rate=levels[i].rate;
+            return &levels[i];
+        }
+    }
+    return NULL;
+}
+#define dev_pm_opp_find_bw_ceil(d,x,i) pick(x,1)
+#define dev_pm_opp_find_bw_floor(d,x,i) pick(x,-1)
+static void dev_pm_opp_put(struct dev_pm_opp *o) {assert(o && --o->refs>=0);}
+#define dev_pm_opp_set_opp(d,o) (assert((o)->refs>0),refuse)
+static int mode;
+static int qcom_uke_power_mode(void) {return mode;}
+struct devfreq_simple_ondemand_data {unsigned upthreshold, downdifferential;};
+struct devfreq_dev_status {unsigned long total_time, busy_time, current_frequency;};
+struct devfreq {struct devfreq_dev_status last_status; struct devfreq_simple_ondemand_data *data;};
+#define DEVFREQ_MAX_FREQ ULONG_MAX
+#define devfreq_update_stats(df) 0
+#define div_u64(x,y) ((x)/(y))
+C
+sed -n '/^enum uke_power_mode {/,/^};/p' "$src/include/linux/soc/qcom/uke-platform-profile.h" >>flow.c
+sed -n '/^static irqreturn_t bwmon_intr_thread(/,/^}/p' "$qcom/icc-bwmon.c" >>flow.c
+sed -n '/^#define DFSO_UPTHRESHOLD/,/^}/p' "$src/drivers/devfreq/governor_simpleondemand.c" >>flow.c
+cat >>flow.c <<'C'
+static void storage(struct devfreq_simple_ondemand_data *data)
+{
+C
+sed -n '/struct devfreq_simple_ondemand_data \*data = &hba->vps->ondemand_data;/,/data->downdifferential = mode/{ /struct devfreq_simple_ondemand_data/d;p; }' "$src/drivers/ufs/core/ufshcd.c" >>flow.c
+cat >>flow.c <<'C'
+}
+struct gpu_priv {struct devfreq_simple_ondemand_data gpu_devfreq_config;};
+static void gpu(struct gpu_priv *priv)
+{
+C
+sed -n '/priv->gpu_devfreq_config.upthreshold =$/,+1p' "$src/drivers/gpu/drm/msm/msm_gpu_devfreq.c" >>flow.c
+cat >>flow.c <<'C'
+}
+int main(void)
+{
+    struct icc_bwmon b={.regs={0,1},.min_bw_kbps=100,.max_bw_kbps=800};
+    for (mode=0; mode<3; mode++) {
+        struct gpu_priv priv={{0,10}};
+        struct devfreq_simple_ondemand_data d={0};
+        storage(&d);
+        gpu(&priv);
+        for(int k=0;k<2;k++) {
+            struct devfreq f={{100,0,100000}, k ? &d : &priv.gpu_devfreq_config};
+            int threshold=k ? (mode==UKE_SAVER?80:mode==UKE_PERFORMANCE?55:70)
+                            : (mode==UKE_PERFORMANCE?40:50);
+            for(int busy=0;busy<=100;busy++) {
+                unsigned long freq;
+                f.last_status.busy_time=busy;
+                assert(!devfreq_simple_ondemand_func(&f,&freq));
+                assert((freq==ULONG_MAX)==(busy>threshold));
+                if(!busy) assert(!freq);
+            }
+        }
+        for(unsigned measured=0; measured<1000; measured++) {
+            unsigned band=measured<=100?100:measured<=200?200:measured<=400?400:800;
+            unsigned request=(mode==UKE_PERFORMANCE && band>100 && band<800)?band*2:band;
+            b.target_kbps=measured;
+            assert(bwmon_intr_thread(0,&b)==IRQ_HANDLED);
+            assert(b.current_kbps==request);
+            assert(b.threshold[0]==band+1);
+            if (b.enabled&BIT(1)) assert(b.threshold[1]<measured);
+            for(int j=0;j<4;j++)assert(!levels[j].refs);
+        }
+        refuse=-EIO;b.target_kbps=0;
+        bwmon_intr_thread(0,&b);
+        assert(b.current_kbps==800 && b.retry_opp);
+        refuse=0;b.target_kbps=0;
+        bwmon_intr_thread(0,&b);
+        assert(b.current_kbps==100 && !b.retry_opp);
+    }
+    puts("PASS GPU and UFS load thresholds, BWMON bands, IRQ hysteresis, retry and OPP lifetimes");
+}
+C
+for cc in gcc clang; do
+    "$cc" -std=gnu11 -O2 -Wall -Werror -fsanitize=undefined -fno-sanitize-recover=all -c flow.c
+    gcc -fsanitize=undefined flow.o -o flow
+    ./flow
+done

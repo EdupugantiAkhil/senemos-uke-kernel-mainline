@@ -4,7 +4,7 @@ Run host checks on the PC. Keep the development output separate from
 installable releases.
 
 * `check-power-profiles.sh TREE` checks launch placement, CPU limits, memory votes,
-  station power-save intervals and QoS rollback with GCC and Clang.
+  station idle intervals, GPU and UFS scaling, bandwidth and QoS rollback with GCC and Clang.
   Keep the profile changes paired with the matching touch fixture.
 * `check-link-rates.sh TREE` replays Uke DWC3 probe and resume, UFS PHY
   selection, host and peer negotiation, and the DP pin assignments under
