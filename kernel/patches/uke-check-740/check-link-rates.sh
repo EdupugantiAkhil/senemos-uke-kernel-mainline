@@ -24,6 +24,7 @@ struct dwc3 {
  typeof(dev) *dev;
  u32 ip, revision, dr_mode, num_usb3_ports, maximum_speed, max_ssp_rate;
  struct {u32 hwparams0, hwparams3;} hwparams;
+ bool uke_gen2_enabled;
 };
 struct of_phandle_args {struct device_node *np; int args_count, args[1];};
 static int faults, refs;
@@ -55,6 +56,26 @@ grep -E '^#define (DWC31_IP[[:space:]]|DWC31_REVISION_190A|DWC3_GHWPARAMS0_MODE\
 sed -n '/^#define DWC3_IP_IS(/,+1p; /^#define DWC3_VER_IS(/,+1p' "$usb/core.h" >>test.c
 grep '^#define QMP_USB43DP_USB3_PHY' "$tree/include/dt-bindings/phy/phy-qcom-qmp.h" >>test.c
 sed -n '/^static bool dwc3_uke_gen2_allowed(/,/^}/p' "$usb/core.c" >>test.c
+grep -E '^#define (DWC3_LLUCTL\(|DWC3_LLUCTL_FORCE_GEN1|DWC3_GHWPARAMS0_MODE_GADGET)' "$usb/core.h" >>test.c
+cat >>test.c <<'C'
+#define BIT(n) (1U<<(n))
+enum {USB_SPEED_SUPER_PLUS=6, USB_SSP_GEN_2x1=2};
+#define dev_info(...) ((void)0)
+static u32 value, writes;
+#define dwc3_readl(d,r) (assert((r)==DWC3_LLUCTL(0)), value)
+#define dwc3_writel(d,r,x) do {assert((r)==DWC3_LLUCTL(0));value=(x);writes++;}while(0)
+static void probe(struct dwc3 *dwc)
+{
+C
+sed -n '/dwc->uke_gen2_enabled = dwc3_uke_gen2_allowed/,/^\s*}/p' "$usb/core.c" >>test.c
+cat >>test.c <<'C'
+}
+static void init_link(struct dwc3 *dwc, u32 hw_mode)
+{
+ u32 reg;
+C
+sed -n '/dwc3_config_threshold(dwc);/,/^\s*\/\*/ { /dwc3_config_threshold(dwc);/d; /\/\*/d; p; }' "$usb/core.c" >>test.c
+echo '}' >>test.c
 grep '^#define NUM_OVERLAY' "$phy" >> test.c
 cat >> test.c <<'C'
 struct qmp_ufs { u32 submode; };
@@ -80,8 +101,21 @@ int main(void)
   port.valid=!(i&128); phy.valid=!(i&256); uke_gen2=!(i&512);
   struct dwc3 d={ &dev, 0x3331^(!!(i&1024)), 0x3139302a^(!!(i&2048)),
    i&4096?2:3, i&8192?2:1, i&16384?3:5, !!(i&32768),
-   {0x4020400a^(!!(i&65536)),(i&131072)?0x10420085:0x10420086}};
+   {0x4020400a^(!!(i&65536)),(i&131072)?0x10420085:0x10420086},false};
   assert(dwc3_uke_gen2_allowed(&d)==(i==0)); assert(!refs);
+  probe(&d);
+  assert(!refs && d.uke_gen2_enabled==(i==0));
+  if(!i) assert(d.maximum_speed==USB_SPEED_SUPER_PLUS && d.max_ssp_rate==USB_SSP_GEN_2x1);
+  if(i && i!=512) continue;
+  for(int gadget=0;gadget<=1;gadget++) for(int old=0;old<=1;old++) {
+   u32 original=0xa5a50013U | (old<<10);
+   value=original; writes=0;
+   for(int boot=0;boot<=1;boot++) {
+    init_link(&d,gadget?0:DWC3_GHWPARAMS0_MODE_DRD);
+    assert(value==(gadget?original:0xa5a50013U | (!!i<<10)));
+    assert(writes==(gadget?0:boot+1));
+   }
+  }
  }
  for(int rate=0;rate<2;rate++) for(u32 req=1;req<=5;req++) {
   struct qmp_ufs q={req};
@@ -95,7 +129,7 @@ int main(void)
    assert(g==(req==5?5:4));
   }
  }
- puts("PASS USB 262144 admission cases, UFS two rates x five requests x TX/RX");
+ puts("PASS USB 262144 admission cases, probe, init, resume and UFS two rates x five requests x TX/RX");
 }
 C
 "${CC:-gcc}" -std=gnu11 -O2 -Wall -Werror -fsanitize=undefined -fno-sanitize-recover=all -c test.c
@@ -175,3 +209,71 @@ C
 "${CC:-gcc}" -std=gnu11 -O2 -Wall -Werror -fsanitize=undefined -fno-sanitize-recover=all -c dp.c
 gcc -fsanitize=undefined dp.o -o dp
 ./dp
+
+# Cover the host's boot-version hint as well as lower-gear and lane peers.
+host=$tree/drivers/ufs/host
+cat >host.c <<'C'
+#include <stdbool.h>
+#include <assert.h>
+#include <stdio.h>
+typedef unsigned int u32;
+enum { UFS_HS_G2=2,UFS_HS_G4=4,UFS_HS_MODE=1,FAST_MODE=1,ENOTSUPP=524,
+       UFSHCD_QUIRK_REINIT_AFTER_MAX_GEAR_SWITCH=1 };
+struct ufs_host_params {
+ u32 desired_working_mode,hs_rx_gear,hs_tx_gear,pwm_rx_gear,pwm_tx_gear;
+ u32 rx_pwr_hs,rx_pwr_pwm,tx_lanes,rx_lanes,hs_rate;
+};
+struct ufs_pa_layer_attr {u32 gear_rx,gear_tx,pwr_rx,pwr_tx,lane_rx,lane_tx,hs_rate;};
+struct ufs_hba {u32 quirks, hint;};
+struct ufs_qcom_host {
+ struct ufs_host_params host_params;
+ u32 phy_gear,boot_spare_cfg;
+ struct {u32 major;} hw_ver;
+ struct ufs_hba *hba;
+};
+#define GENMASK(a,b) ((~0u>>(31-(a)))&(~0u<<(b)))
+#define FIELD_GET(mask,v) (((v)&(mask))>>__builtin_ctz(mask))
+#define ufshcd_readl(h,reg) ((h)->hint)
+#define min_t(t,a,b) ((t)(a)<(t)(b)?(t)(a):(t)(b))
+#define pr_info(...) ((void)0)
+C
+grep '^#define UFS_DEV_VER_MAJOR_MASK' "$host/ufs-qcom.h" >>host.c
+sed -n '/^static void ufs_qcom_set_phy_gear(/,/^}/p' "$host/ufs-qcom.c" >>host.c
+sed -n '/^int ufshcd_negotiate_pwr_params(/,/^}/p' "$host/ufshcd-pltfrm.c" >>host.c
+cat >>host.c <<'C'
+int main(void)
+{
+ struct ufs_hba hba={0};
+ struct ufs_qcom_host h={.hw_ver.major=5,.hba=&hba};
+ struct ufs_host_params *p=&h.host_params;
+ p->hs_tx_gear=p->hs_rx_gear=5;
+ p->desired_working_mode=UFS_HS_MODE;
+ p->rx_pwr_hs=FAST_MODE;
+ p->tx_lanes=p->rx_lanes=2;
+ for(u32 major=0;major<=4;major++) {
+  hba.hint=major<<4; hba.quirks=1;
+  ufs_qcom_set_phy_gear(&h);
+  assert(h.phy_gear==(major && major<4 ? 4 : 5));
+  assert(hba.quirks==!major);
+ }
+ struct ufs_pa_layer_attr dev={0},out={0};
+ assert(ufshcd_negotiate_pwr_params(p,&dev,&out)==-ENOTSUPP);
+ dev.pwr_rx=dev.pwr_tx=FAST_MODE;
+ unsigned count=0;
+ for(u32 a=1;a<=5;a++) for(u32 b=1;b<=5;b++)
+ for(u32 x=1;x<=5;x++) for(u32 y=1;y<=5;y++)
+ for(u32 l=1;l<=2;l++) for(u32 r=1;r<=2;r++) {
+  p->hs_rx_gear=a; p->hs_tx_gear=b; p->hs_rate=r;
+  dev.gear_rx=x; dev.gear_tx=y; dev.lane_rx=l; dev.lane_tx=3-l;
+  assert(!ufshcd_negotiate_pwr_params(p,&dev,&out));
+  u32 g=5; for(; g>a || g>b || g>x || g>y;g--) {}
+  assert(out.gear_rx==g && out.gear_tx==g && out.hs_rate==r);
+  assert(out.lane_rx==l && out.lane_tx==3-l);
+  count++;
+ }
+ printf("PASS UFS initial PHY hints, missing HS and %u host/peer agreements\n",count);
+}
+C
+"${CC:-gcc}" -std=gnu11 -O2 -Wall -Werror -fsanitize=undefined -fno-sanitize-recover=all -c host.c
+gcc -fsanitize=undefined host.o -o host
+./host

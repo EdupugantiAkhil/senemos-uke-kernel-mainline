@@ -229,3 +229,76 @@ int main(void)
 C
 "${HOSTCC:-cc}" -I"$src" -std=gnu11 -O2 -Wall -Werror test.c -o test
 ./test
+
+# Exercise the actual game-mode window, readout and bounded frame requests.
+cat >test.c <<'C'
+#include <assert.h>
+#include <errno.h>
+#include <stdint.h>
+#include <stdbool.h>
+#include <stdlib.h>
+#include <stdio.h>
+typedef unsigned long long u64;
+struct nvt_uke_touch {
+    bool booted, game_known, game_requested;
+    unsigned contacts_active, game_boosts, game_samples;
+    u64 game_start_ns, game_window_ns;
+};
+struct device {struct nvt_uke_touch touch;};
+struct device_attribute {int dummy;};
+#define dev_get_drvdata(d) (&(d)->touch)
+#define guard(x) (void)
+#define io_lock game_known
+#define nvt_ready(p) 0
+#define sysfs_emit sprintf
+#define div64_u64(a,b) ((a)/(b))
+#define NSEC_PER_SEC 1000000000ULL
+C
+grep '^#define NVT_GAME_INTERVALS' "$spi" >>test.c
+extract "$spi" nvt_game_request
+extract "$spi" nvt_game_sample
+extract "$spi" game_scan_millihz_show
+cat >>test.c <<'C'
+int main(void)
+{
+    char buf[64];
+    struct device dev = {0};
+    struct nvt_uke_touch *t = &dev.touch;
+    assert(game_scan_millihz_show(&dev,NULL,buf) == -EAGAIN);
+    t->booted = true;
+    assert(!nvt_game_request(t,true,true,true));
+    t->game_known = true;
+    assert(!nvt_game_request(t,true,true,true));
+    t->game_requested = true;
+    assert(!nvt_game_request(t,true,false,true));
+    assert(!nvt_game_request(t,true,true,false));
+    for(int i=0;i<16;i++)
+        assert(nvt_game_request(t,true,!i,true) == (i<8));
+    assert(!nvt_game_request(t,false,true,true) && !t->game_boosts);
+    t->contacts_active = 1;
+    assert(!nvt_game_request(t,true,true,true));
+    int rates[] = {30,60,90,120,144,180,240,360};
+    for(int k=0;k<8;k++) {
+        int hz=rates[k];
+        t->game_window_ns=0;
+        for(int i=0;i<128;i++)
+            nvt_game_sample(t,1+i*NSEC_PER_SEC/hz);
+        assert(game_scan_millihz_show(&dev,NULL,buf)==-ENODATA);
+        nvt_game_sample(t,1+128*NSEC_PER_SEC/hz);
+        assert(game_scan_millihz_show(&dev,NULL,buf)>0);
+        assert(abs(atoi(buf)-1000*hz)<=1);
+        nvt_game_sample(t,1);
+        assert(t->game_samples==1);
+        t->contacts_active=0;
+        nvt_game_sample(t,2);
+        assert(!t->game_samples && t->game_window_ns);
+        t->contacts_active=1;
+    }
+    t->game_requested=false;
+    assert(game_scan_millihz_show(&dev,NULL,buf)==-ENODATA);
+    puts("PASS synthetic game profile, 30-360 Hz windows, lifts, bounded retries");
+}
+C
+"${HOSTCC:-cc}" -std=gnu11 -O2 -Wall -Werror -fsanitize=undefined -fno-sanitize-recover=all -c test.c
+gcc -fsanitize=undefined test.o -o test
+./test
