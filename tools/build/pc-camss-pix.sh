@@ -56,6 +56,14 @@ sensor="$1/drivers/media/i2c/ov13b10.c"
             /^static const struct ov13b10_mode supported_[24]_lanes_modes/,/^};/p
             /^static u32 ov13b10_default_vts(/,/^}/p
             /^static int ov13b10_enum_frame_interval(/,/^}/p' "$sensor"
+    sed -n '/^static const struct {$/,/^} ov13b10_crops.*=/p
+            /^} ov13b10_crops.*=/,/^};/{ /^} ov13b10_crops.*=/!p; }
+            /^static const struct v4l2_rect \*ov13b10_find_crop(/,/^}/p
+            /^static void ov13b10_update_pad_format(/,/^}/p
+            /^static int ov13b10_[gp][eu]t_readout(/,/^}/p' "$sensor"
+    sed -n '/^static u32 ov08d10_get_format_code(/,/^}/p
+            /^static void ov08d10_update_pad_format(/,/^}/p
+            /^static int ov08d10_[gp][eu]t_readout(/,/^}/p' "${sensor%/*}/ov08d10.c"
 } > "$tmp/sensor.inc"
 "${CC:-gcc}" -std=gnu11 -O2 -Wall -Werror -UNDEBUG "${flags[@]}" \
     -I"$tmp" "$here/pc-ov13b10-timing.c" -o "$tmp/timing"

@@ -48,13 +48,34 @@ struct ov13b10_mode {
 	bool hflip_keep_window_offset;
 	struct reg_list reg_list, crop_regs;
 };
+struct v4l2_subdev_sensor_readout {
+	struct v4l2_mbus_framefmt format;
+	struct v4l2_rect crop;
+	bool hflip, vflip;
+};
+#define OV08D10_UKE
+#define to_ov08d10(sd) (&(sd)->front)
+#define mutex_lock(m) do { assert(!*(m)); *(m) = true; } while (0)
+#define mutex_unlock(m) do { assert(*(m)); *(m) = false; } while (0)
+struct ov08d10_mode {
+	u32 width, height;
+	struct v4l2_rect crop;
+};
+struct ov08d10 {
+	const struct ov08d10_mode *cur_mode;
+	struct v4l2_ctrl *hflip, *vflip;
+	bool mutex, readout_pinned, uke_streaming;
+};
 struct ov13b10 {
 	bool uke_power;
 	unsigned int data_lanes, supported_modes_num;
 	const struct ov13b10_mode *supported_modes;
+	const struct ov13b10_mode *cur_mode;
+	struct v4l2_ctrl *hflip, *vflip;
+	bool mutex, readout_pinned, uke_streaming;
 };
 struct v4l2_subdev_state;
-struct v4l2_subdev { struct ov13b10 sensor; };
+struct v4l2_subdev { struct ov13b10 sensor; struct ov08d10 front; };
 #include "sensor.inc"
 
 static void check(const struct ov13b10_mode *modes, unsigned int count, unsigned int lanes, bool uke)
@@ -97,8 +118,48 @@ static void check(const struct ov13b10_mode *modes, unsigned int count, unsigned
 	}
 }
 
+static void check_readout(bool rear)
+{
+	const struct ov08d10_mode front = {1632, 1224, {12, 16, 3264, 2448}};
+	const struct ov13b10_mode back = { .width = 2104, .height = 1560 };
+	struct v4l2_ctrl h = {0}, v = {0};
+	struct v4l2_subdev sd = {
+		.front = { .cur_mode = &front, .hflip = &h, .vflip = &v },
+		.sensor = { .cur_mode = &back, .hflip = &h, .vflip = &v },
+	};
+	int (*get)(struct v4l2_subdev *, unsigned, struct v4l2_subdev_sensor_readout *, bool)
+		= rear ? ov13b10_get_readout : ov08d10_get_readout;
+	int (*put)(struct v4l2_subdev *, unsigned)
+		= rear ? ov13b10_put_readout : ov08d10_put_readout;
+	struct v4l2_subdev_sensor_readout r = {0};
+	bool *streaming = rear ? &sd.sensor.uke_streaming : &sd.front.uke_streaming;
+
+	assert(get(&sd, 1, &r, true) == -EINVAL && put(&sd, 1) == -EINVAL);
+	for (unsigned i = 0; i < 4; i++) {
+		h.cur.val = i & 1;
+		v.cur.val = i >> 1;
+		*streaming = true;
+		r.format.width = 0;
+		assert(get(&sd, 0, &r, true) == -EBUSY && !r.format.width);
+		assert(!get(&sd, 0, &r, false));
+		assert(put(&sd, 0) == -EINVAL);
+		*streaming = false;
+		assert(!get(&sd, 0, &r, true));
+		assert(r.hflip == h.cur.val && r.vflip == v.cur.val);
+		assert(r.format.width == (rear ? 2104 : 1632));
+		assert(r.format.height == (rear ? 1560 : 1224));
+		assert(r.crop.width == 2*r.format.width && r.crop.height == 2*r.format.height);
+		assert(get(&sd, 0, &r, true) == -EBUSY);
+		assert(!put(&sd, 0) && put(&sd, 0) == -EINVAL);
+		assert(!sd.sensor.mutex && !sd.front.mutex);
+	}
+}
+
 int main(void)
 {
+	check_readout(false);
+	check_readout(true);
+	puts("OV08D10 and OV13B10: readout pins, streaming refusal and reflections passed");
 	for (unsigned int fitted = 0; fitted < 2; fitted++) {
 		check(supported_4_lanes_modes, ARRAY_SIZE(supported_4_lanes_modes), 4, fitted);
 		check(supported_2_lanes_modes, ARRAY_SIZE(supported_2_lanes_modes), 2, fitted);
