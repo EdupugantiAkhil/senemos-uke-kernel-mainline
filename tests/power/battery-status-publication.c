@@ -11,12 +11,16 @@ typedef uint64_t u64;
 struct work_struct { int unused; };
 struct delayed_work { struct work_struct work; bool queued; u64 due; };
 struct power_supply { unsigned count; int status, last_status; };
+struct pmic_glink_session { u64 endpoint, charger; };
 struct qcom_battmgr_uke_transaction {
+    struct pmic_glink_session ready_session, request_session;
     int lock;
     bool suspended, removing, desynced, pending;
     unsigned generation, firmware_generation, source_generation;
 };
 struct qcom_battmgr {
+    struct pmic_glink_session client;
+    struct work_struct protection_event_work;
     int variant, lock, error, dev, ack, initial_service_wait, charge_screen_nb;
     bool service_up, initial_service_done, charge_screen_registered;
     struct delayed_work battery_status_work;
@@ -97,6 +101,24 @@ static void power_supply_changed(struct power_supply *battery)
     battery->last_status = battery->status;
 }
 
+static unsigned protection_events, refreshes;
+static void power_supply_refresh_status(struct power_supply *battery)
+{
+    refreshes++;
+    power_supply_changed(battery);
+}
+static void qcom_battmgr_uke_queue_protection_event(struct qcom_battmgr *b)
+{
+    assert(b->usb_psy);
+    protection_events++;
+}
+static void uke_fw_charge(bool up) { assert(held == 1); }
+static struct pmic_glink_session pmic_glink_client_session(struct pmic_glink_session session)
+{
+    assert(held == 1);
+    return session;
+}
+
 #include "implementation.inc"
 
 static void run_due_work(struct qcom_battmgr *battmgr, u64 when)
@@ -140,7 +162,7 @@ static void test_lifecycle(void)
     notify(&battmgr, NOTIF_BAT_STATUS);
     assert(battery.count == 1 && battmgr.battery_status_work.due == 1000 + interval);
     run_due_work(&battmgr, 1000 + interval);
-    assert(battery.count == 2 && battery.last_status == 1);
+    assert(battery.count == 2 && battery.last_status == 1 && refreshes == 1);
 
     notify(&battmgr, NOTIF_BAT_STATUS);
     assert(battery.count == 2 && battmgr.battery_status_work.due == 1000 + 2 * interval);
@@ -154,7 +176,7 @@ static void test_lifecycle(void)
     assert(battery.count == 7);
     notify(&battmgr, NOTIF_USB_PROPERTY);
     notify(&battmgr, NOTIF_WLS_PROPERTY);
-    assert(usb.count == 1 && wireless.count == 1);
+    assert(usb.count == 1 && wireless.count == 1 && protection_events == 1);
     assert(battmgr.battery_status_work.due == 1000 + 2 * interval);
 
     assert(qcom_battmgr_suspend(&dev) == 0);
@@ -217,9 +239,29 @@ static void test_repeated_status(void)
     printf("Generic battery status: 32 inputs, %u publications at HZ=250.\n", battery.count);
 }
 
+static void test_replacement(void)
+{
+    struct qcom_battmgr b = { .variant = QCOM_BATTMGR_UKE };
+    struct qcom_battmgr_uke_transaction *tx = &b.transaction;
+    unsigned long flags;
+
+    tx->request_session = (struct pmic_glink_session){ 4, 7 };
+    tx->desynced = true;
+    for (unsigned i = 0; i < 4; ++i) {
+        b.client = (struct pmic_glink_session){ 4 + (i & 1), 7 + (i >> 1) };
+        qcom_battmgr_pdr_notify(&b, SERVREG_SERVICE_STATE_UP);
+        spin_lock_irqsave(&tx->lock, flags);
+        assert(qcom_battmgr_uke_replacement_session(&b) == (i == 3));
+        spin_unlock_irqrestore(&tx->lock, flags);
+        qcom_battmgr_pdr_notify(&b, 0);
+    }
+    assert(tx->firmware_generation == 8);
+}
+
 int main(void)
 {
     test_lifecycle();
     test_repeated_status();
+    test_replacement();
     puts("Battery events: immediate first, bounded trailing, exact event bypass, resume, PDR and removal passed.");
 }

@@ -50,3 +50,33 @@ reject stage_adsp firmware '' manifest
 unlink firmware/adsp.b00
 reject stage_adsp firmware '' manifest
 echo 'Emergency ADSP slot selection, complete firmware copy and failure cases passed'
+
+# A complete list, including byte counts and filenames, is pinned even when
+# an individual MDT matches. Exercise both layouts without any OEM files.
+template=$here/../../boot/initramfs/dracut/emergency-adsp.sha256
+mkdir -p volume/image
+while read -r _ _ name; do printf '%s' "$name" > "volume/image/$name"; done < "$template"
+truncate -s 8044 volume/image/adsp.mdt
+reject select_adsp volume '' "$template"
+reject adsp_profile invalid
+for layout in 25 24; do
+    if [[ $layout == 24 ]]; then mv volume/image/adsp.b25 volume/image/adsp.b24; fi
+    while read -r _ _ name; do
+        if [[ $name == adsp.b25 && $layout == 24 ]]; then name=adsp.b24; fi
+        hash=$(sha256sum <"volume/image/$name")
+        printf '%s %s %s\n' "${hash%% *}" "$(stat -c %s "volume/image/$name")" "$name"
+    done < "$template" > rows
+    pinned=$(sha256sum <rows)
+    pinned=${pinned%% *}
+    bytes=$(awk '{s+=$2}END{print s}' rows)
+    stage_adsp volume/image '' "$template" "$pinned" "$bytes" "$layout"
+    reject stage_adsp volume/image '' "$template" "$pinned" "$((bytes-1))" "$layout"
+    reject stage_adsp volume/image '' "$template" "$pinned" "$bytes" 23
+    printf wrongxxx >volume/image/adsp.b00
+    reject stage_adsp volume/image '' "$template" "$pinned" "$bytes" "$layout"
+    printf adsp.b00 >volume/image/adsp.b00
+done
+sed '2d;1p' "$template" > duplicate
+reject stage_adsp volume/image '' duplicate "$pinned" "$bytes" 24
+reject select_adsp volume '' duplicate
+echo 'Emergency cohort identity, segment layout and duplicate rejection passed'
