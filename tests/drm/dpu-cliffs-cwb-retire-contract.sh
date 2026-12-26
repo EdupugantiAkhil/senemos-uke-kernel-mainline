@@ -28,6 +28,7 @@ struct dpu_hw_blk_reg_map {
 struct dpu_hw_intf_cfg {
     int merge_3d, intf, wb, cdm;
     u32 dsc, cwb;
+    bool dnsc_update;
 };
 struct dpu_hw_ctl {
     struct dpu_hw_blk_reg_map hw;
@@ -38,6 +39,7 @@ struct dpu_hw_ctl {
         void (*set_active_pipes)(struct dpu_hw_ctl *, void *);
     } ops;
     unsigned int clears;
+    struct { u32 wb, cwb, merge_3d, cdm; } cwb_retire;
 };
 
 static void clear_blends(struct dpu_hw_ctl *ctl)
@@ -67,6 +69,7 @@ static void dpu_reg_write(struct dpu_hw_blk_reg_map *hw, u32 offset, u32 value)
 #define DPU_REG_WRITE dpu_reg_write
 C
     awk '$1 == "#define" && $2 ~ /^CTL_(WB|CWB|MERGE_3D|INTF|DSC|CDM)_(ACTIVE|MASTER)$/ {print}' "$dpu/dpu_hw_ctl.c"
+    sed -n '/^#define WB_DNSC_MASK /p' "$dpu/dpu_hw_ctl.c"
     sed -n '/^static int dpu_hw_ctl_reset_intf_cfg_v1(/,/^}/p' "$dpu/dpu_hw_ctl.c"
     cat <<'C'
 int main(void)
@@ -92,6 +95,19 @@ int main(void)
     assert(dpu_reg_read(&ctl.hw, CTL_INTF_ACTIVE) == (BIT(1) | BIT(2)));
     assert(dpu_reg_read(&ctl.hw, CTL_DSC_ACTIVE) == (BIT(0) | BIT(1)));
 
+    dpu_reg_write(&ctl.hw, CTL_WB_ACTIVE, BIT(1) | BIT(2) | WB_DNSC_MASK);
+    assert(dpu_hw_ctl_reset_intf_cfg_v1(&ctl, &cwb) == 0);
+    assert(dpu_reg_read(&ctl.hw, CTL_WB_ACTIVE) == (BIT(1) | WB_DNSC_MASK));
+    cwb.dnsc_update = true;
+    ctl.hw.sticky_offset = CTL_WB_ACTIVE;
+    ctl.hw.sticky_bits = WB_DNSC_MASK;
+    assert(dpu_hw_ctl_reset_intf_cfg_v1(&ctl, &cwb) == -EIO);
+    assert(!(ctl.cwb_retire.wb & WB_DNSC_MASK));
+    ctl.hw.sticky_bits = 0;
+    assert(dpu_hw_ctl_reset_intf_cfg_v1(&ctl, &cwb) == 0);
+    assert(ctl.cwb_retire.wb == (BIT(2) | WB_DNSC_MASK));
+    assert(dpu_reg_read(&ctl.hw, CTL_WB_ACTIVE) == BIT(1));
+
     dpu_reg_write(&ctl.hw, CTL_CWB_ACTIVE, BIT(0) | BIT(2));
     ctl.hw.sticky_offset = CTL_CWB_ACTIVE;
     ctl.hw.sticky_bits = BIT(2);
@@ -104,7 +120,7 @@ int main(void)
 C
 } > "$work/test.c"
 
-"$CC" -std=c11 -Wall -Wextra -Werror -fsanitize=undefined \
+"${CC:-gcc}" -std=c11 -Wall -Wextra -Werror -fsanitize=undefined \
     -fno-sanitize-recover=all "$work/test.c" -o "$work/test"
 "$work/test"
 
