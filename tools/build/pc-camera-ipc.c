@@ -197,6 +197,30 @@ static void exercise_pair(u32 bytes)
 #include "pc-camera-owner.h"
 #endif
 
+/* An unknown active header must stop the snapshot before any table,
+ * offsets or channel data are consumed. Preserve the peer's memory.
+ */
+static void reject_unknown_header(void)
+{
+	static u32 saved[RAM / 4];
+	struct eva_ipc_sample s;
+
+	for (unsigned i = 0; i < 12; i++) {
+		for (unsigned bit = 0; bit < 32; bit++) {
+			image[i] ^= BIT(bit);
+			memcpy(saved, image, sizeof(saved));
+			int expected = i == 1 && !image[i] ? -ENODATA :
+				       i >= 1 && i <= 5 ? -EPROTONOSUPPORT : -EBADMSG;
+			assert(eva_ipc_snapshot(image, &s) == expected);
+			assert(!s.hosts && !s.offsets[0] && !s.channel[0][0]);
+			assert(!memcmp(saved, image, sizeof(saved)));
+			image[i] ^= BIT(bit);
+		}
+	}
+	assert(!eva_ipc_snapshot(image, &s));
+	puts("EVA refused 384 header mutations before consuming offsets");
+}
+
 int main(void)
 {
 	struct eva_ipc_sample s;
@@ -214,6 +238,7 @@ int main(void)
 	image[RAM / 4 - 1] = 0;
 	assert(!prepare() && prepare() == -EBUSY);
 	assert(!eva_ipc_snapshot(image, &s));
+	reject_unknown_header();
 	assert(transfer(0, 8, true, &msg) == -ENODEV);
 	for (unsigned i = 0; i < EVA_IPC_LINKS; i++) {
 		u32 *p = partition(i);
