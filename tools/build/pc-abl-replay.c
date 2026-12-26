@@ -1,11 +1,15 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /* PC adapter for the unmodified boot transformation. Never emit bootargs or RAM. */
 #include <libfdt.h>
+#include <ctype.h>
+#include <stdbool.h>
 #include <errno.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/wait.h>
+#include <unistd.h>
 #include <linux/kconfig.h>
 
 #define __KERNEL__
@@ -32,7 +36,7 @@ typedef uint32_t u32;
 struct xbc_node { int unused; };
 struct device_node { int offset; };
 struct property { const char *name; int length; const void *value; };
-static char hardware_sku[16], product_sku[16];
+static char hardware_sku[16], live_product_sku[16];
 
 static const char *xbc_find_value(const char *key, struct xbc_node **node)
 {
@@ -42,7 +46,7 @@ static const char *xbc_find_value(const char *key, struct xbc_node **node)
 	if (!strcmp(key, "androidboot.hardware.sku"))
 		value = hardware_sku;
 	else if (!strcmp(key, "androidboot.product.hardware.sku"))
-		value = product_sku;
+		value = live_product_sku;
 	else
 		return NULL;
 	if (!strcmp(value, "-"))
@@ -69,6 +73,24 @@ static int of_update_property(struct device_node *dev, struct property *prop)
 #define of_device_is_compatible(n, c) (!fdt_node_check_compatible(uke_fdt, (n)->offset, (c)))
 #define of_node_put(node) ((void)(node))
 #define arch_initcall(fn)
+#ifdef _ARM64_UKE_BOOT_H
+#define of_get_property(n, key, len) fdt_getprop(uke_fdt, (n)->offset, key, len)
+static struct xbc_node *xbc_find_node(const char *key)
+{
+	struct xbc_node *node = NULL;
+
+	xbc_find_value(key, &node);
+	return node;
+}
+
+static const char *skip_spaces(const char *p)
+{
+	while (isspace((unsigned char)*p))
+		p++;
+	return p;
+}
+#include "uke-boot-replay.h"
+#endif
 #include "uke-identity.c"
 #undef __KERNEL__
 
@@ -85,6 +107,36 @@ static void require(int ok, const char *reason)
 
 #ifdef UKE_CAMERA_PROFILES
 #include "pc-abl-camera.h"
+#endif
+
+#ifdef _ARM64_UKE_BOOT_H
+/* Each boot starts with pristine init data and the same admitted OEM tree. */
+static void check_identity(const char *hardware, const char *product, const char *args,
+			   const char *expected_model, const char *status)
+{
+	pid_t pid = fork();
+	int result;
+
+	require(pid >= 0, "fork");
+	if (!pid) {
+		int chosen = fdt_path_offset(uke_fdt, "/chosen");
+		const char *model;
+
+		require(strlen(hardware) < sizeof(hardware_sku) &&
+			strlen(product) < sizeof(live_product_sku), "test SKU");
+		strcpy(hardware_sku, hardware);
+		strcpy(live_product_sku, product);
+		require(!fdt_open_into(uke_fdt, uke_fdt, sizeof(uke_fdt)) &&
+			!fdt_setprop_string(uke_fdt, chosen, "bootargs", args) &&
+			!uke_identity_init(), "identity update");
+		model = fdt_getprop(uke_fdt, 0, "model", NULL);
+		require(model && !strcmp(model, expected_model) &&
+			!strcmp(identity_status, status), "identity classification");
+		_exit(0);
+	}
+	require(waitpid(pid, &result, 0) == pid && WIFEXITED(result) &&
+		!WEXITSTATUS(result), "identity test");
+}
 #endif
 
 static void read_tree(const char *path, void *tree)
@@ -184,13 +236,26 @@ int main(int argc, char **argv)
 	require(!memcmp(base, input, fdt_totalsize(base)), "input mutation");
 	require(!fdt_check_full(uke_fdt, fdt_totalsize(uke_fdt)), "output structure");
 	fprintf(stderr, "Replayed %u bytes to %u bytes\n", fdt_totalsize(base), fdt_totalsize(uke_fdt));
+#ifdef _ARM64_UKE_BOOT_H
+	require(adapted && ram_preserved, "RAM preservation");
+	check_identity("ukein", "ukein", "", "Xiaomi Pad 7", "valid");
+	check_identity("ukepgl", "-", "", "POCO Pad X1", "valid");
+	check_identity("-", "-", "androidboot.hardware.sku=ukepgl", "Uke", "unconfirmed");
+	check_identity("ukepgl", "ukein", "", "Uke", "conflict");
+	check_identity("ukein", "-", "androidboot.hardware.sku=ukepgl", "Uke", "conflict");
+	check_identity("ukepgl2", "-", "", "Uke", "unrecognized");
+#endif
 	inventory("stock", base);
 	inventory("early", uke_fdt);
 	require(fgets(line, sizeof(line), live) &&
-		sscanf(line, "sku\t%15s\t%15s%n", hardware_sku, product_sku, &pos) == 2 &&
+		sscanf(line, "sku\t%15s\t%15s%n", hardware_sku, live_product_sku, &pos) == 2 &&
 		!strcmp(line + pos, "\n"), "SKU record");
 	require(!fdt_open_into(uke_fdt, uke_fdt, sizeof(uke_fdt)) &&
 		!uke_identity_init() && !fdt_pack(uke_fdt), "SKU transformation");
+#ifdef _ARM64_UKE_BOOT_H
+	require(!identity_error && !strcmp(identity_status, "valid") &&
+		!strcmp(product_sku, "ukepgl"), "boot observations");
+#endif
 	const char *model = fdt_getprop(uke_fdt, 0, "model", &n);
 	require(model && n == sizeof("POCO Pad X1") && !memcmp(model, "POCO Pad X1", n),
 		"fitted POCO SKU");

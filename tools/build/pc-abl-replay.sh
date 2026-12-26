@@ -42,6 +42,16 @@ done
 awk -F= '/^CONFIG_[A-Z0-9_]+=y$/ {print "#define " $1 " 1"}
          /^CONFIG_[A-Z0-9_]+=m$/ {print "#define " $1 "_MODULE 1"}' "$config" >generated/autoconf.h
 cp "$root/include/linux/kconfig.h" linux/
+# Reuse the early FDT and SKU code without linking sysfs or NVMEM on the PC.
+if [[ -f $arch/uke-boot.c ]]; then
+    sed -n -e '/^static bool adapted, ram_preserved;/p' \
+        -e '/^static int identity_error;/p' \
+        -e '/^void __init uke_boot_fdt(/,/^}/p' \
+        -e '/^enum field_state /,/^static const char \*state_name(/{ /state_name(/!p; }' \
+        -e '/^static const char \*source_name(/,/^void __init uke_boot_identity_result(/{ /uke_boot_identity_result(/!p; }' \
+        -e '/^void __init uke_boot_identity_result(/,/^}/p' \
+        "$arch/uke-boot.c" >uke-boot-replay.h
+fi
 # Validate the real SMMU tables when replaying sources with the camera extension.
 profiles=$root/drivers/iommu/arm/arm-smmu/uke-camss-smmu.c
 if [[ -f $profiles ]] && grep -q 'struct uke_camera_master {' "$profiles"; then
