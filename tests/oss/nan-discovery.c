@@ -32,6 +32,7 @@ struct session {
 	unsigned int ifindex, seq, matches;
 	int fd, family_id, stopped, ack;
 	uint16_t handle, role;
+	const char *require_info;
 };
 
 static uint16_t read16(const unsigned char *p)
@@ -65,6 +66,57 @@ static size_t service(unsigned char *buf, const char *name, uint16_t role)
 	put16(buf + 18, n);
 	memcpy(buf + 20, name, n);
 	return 20 + n;
+}
+
+/* Service-specific information is public and unauthenticated. Only the
+ * publisher transmits the tag. Subscribers check it locally on each match.
+ */
+static size_t tagged_service(unsigned char *buf, const char *name,
+			     struct session *s, const char *tag)
+{
+	size_t n = service(buf, name, s->role);
+	size_t len;
+
+	s->require_info = NULL;
+	if (!n || !tag)
+		return n;
+	len = strlen(tag);
+	if (!len || len > 255 ||
+	    strspn(tag, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.-") != len)
+		return 0;
+	if (s->role == 9) {
+		s->require_info = tag;
+		return n;
+	}
+	put16(buf + n, 4);
+	put16(buf + n + 2, len);
+	memcpy(buf + n + 4, tag, len);
+	put16(buf + 2, n + 4 + len);
+	return n + 4 + len;
+}
+
+static int matches_info(const unsigned char *p, size_t n, const char *tag)
+{
+	int found = 0, addr = 0;
+
+	while (n >= 4) {
+		unsigned type = read16(p), len = read16(p + 2);
+		if (len > n - 4)
+			return 0;
+		if (type == 4) {
+			if (found || len > 255 ||
+			    (tag && (len != strlen(tag) || memcmp(p + 4, tag, len))))
+				return 0;
+			found = 1;
+		} else if (type == 8194) {
+			if (addr || len != 6 || (p[4] & 1) || !memcmp(p + 4, (unsigned char[6]){}, 6))
+				return 0;
+			addr = 1;
+		}
+		p += 4 + len;
+		n -= 4 + len;
+	}
+	return !n && addr && (!tag || found);
 }
 
 static void attr(struct packet *p, unsigned int type, const void *value, size_t len)
@@ -124,9 +176,12 @@ static int event(struct session *s, const unsigned char *p, size_t n)
 	if (type == s->role + 1 && n == 12 && read16(p + 6) == 2 &&
 	    !read16(p + 8) && handle && handle != UINT16_MAX)
 		s->handle = handle;
-	if (s->handle && handle == s->handle &&
-	    ((type == 13 && n >= 26) || (type == 7 && n >= 22)))
-		s->matches++;
+	if (s->handle && handle == s->handle && !s->stopped &&
+	    (type == 13 || (type == 7 && s->role == 3))) {
+		size_t off = type == 13 ? 16 : 12;
+		if (n >= off && matches_info(p + off, n - off, s->require_info))
+			s->matches++;
+	}
 	return 0;
 }
 
@@ -248,8 +303,11 @@ static int request(struct session *s, const unsigned char *msg, size_t n)
 static int self_test(void)
 {
 	struct session s = { .role = 9, .family_id = 123 };
-	unsigned char buf[275], ok[12] = { 0xa1,0,12,0,7,0,2 };
-	unsigned char peer[26] = { 0xd1,0,26,0,7,0 };
+	unsigned char buf[534], ok[12] = { 0xa1,0,12,0,7,0,2 };
+	unsigned char peer[26] = { 0xd1,0,26,0,7,0,[16]=2,32,6,0,2 };
+	unsigned char tagged[34] = { 0xd1,0,34,0,7,0,[16]=2,32,6,0,2,
+				     [26]=4,0,4,0,'u','k','e','1' };
+	char limit[257];
 	unsigned char stop[12] = { 0xa1,1,12 };
 	struct packet p = { .h = { .nlmsg_len = NLMSG_LENGTH(GENL_HDRLEN),
 				    .nlmsg_type = 123 }, .g.cmd = NL80211_CMD_VENDOR };
@@ -268,11 +326,30 @@ static int self_test(void)
 	assert(!event(&s, peer, sizeof(peer)) && s.matches == 1);
 	peer[4]++;
 	assert(!event(&s, peer, sizeof(peer)) && s.matches == 1);
+	assert(tagged_service(buf, "test", &s, "uke1") == 24);
+	assert(!event(&s, tagged, sizeof(tagged)) && s.matches == 2);
+	tagged[33]++;
+	assert(!event(&s, tagged, sizeof(tagged)) && s.matches == 2);
+	tagged[33]--;
+	for (size_t i = 0; i < sizeof(tagged); i++) {
+		put16(tagged + 2, i);
+		assert(event(&s, tagged, i) <= 0 && s.matches == 2);
+	}
+	assert(!tagged_service(buf, "test", &s, "bad\ntag"));
+	assert(!tagged_service(buf, "test", &s, ""));
+	s.role = 3;
+	memset(limit, 'a', sizeof(limit));
+	limit[256] = 0;
+	assert(!tagged_service(buf, "test", &s, limit));
+	limit[255] = 0;
+	assert(tagged_service(buf, limit, &s, limit) == sizeof(buf));
+	assert(read16(buf + 2) == sizeof(buf) && read16(buf + 275) == 4);
+	assert(read16(buf + 277) == 255 && !memcmp(buf + 279, limit, 255));
 	assert(!event(&s, stop, sizeof(stop)) && s.stopped);
 	integer(&p, NL80211_ATTR_VENDOR_ID, VENDOR);
 	assert(!is_u32(p.data, p.h.nlmsg_len - NLMSG_LENGTH(GENL_HDRLEN),
 		       NL80211_ATTR_VENDOR_ID, VENDOR));
-	puts("PASS NAN client framing, ownership replies, handle matching and stop");
+	puts("PASS NAN framing, ownership, service info, handle matching and stop");
 	return 0;
 }
 
@@ -305,16 +382,16 @@ int main(int argc, char **argv)
 		14,16,1,0,100,35,16,4,0,0x85,9,0,0
 	};
 	const unsigned char disable[] = { 0x81,1,8,0,0,0,3,0 };
-	unsigned char payload[275];
+	unsigned char payload[534];
 	struct session s = {};
 	if (argc == 2 && !strcmp(argv[1], "--self-test"))
 		return self_test();
-	if (argc != 4 || (strcmp(argv[2], "publish") && strcmp(argv[2], "subscribe"))) {
-		fprintf(stderr, "Usage: %s IFACE publish|subscribe NAME\n", argv[0]);
+	if ((argc != 4 && argc != 5) || (strcmp(argv[2], "publish") && strcmp(argv[2], "subscribe"))) {
+		fprintf(stderr, "Usage: %s IFACE publish|subscribe NAME [PUBLIC-TAG]\n", argv[0]);
 		return 64;
 	}
 	s.role = !strcmp(argv[2], "publish") ? 3 : 9;
-	size_t n = service(payload, argv[3], s.role);
+	size_t n = tagged_service(payload, argv[3], &s, argc == 5 ? argv[4] : NULL);
 	if (!n || !on_uke() || !(s.ifindex = if_nametoindex(argv[1])))
 		return 64;
 	s.fd = socket(AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC, NETLINK_GENERIC);
