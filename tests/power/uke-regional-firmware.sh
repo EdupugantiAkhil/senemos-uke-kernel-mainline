@@ -49,7 +49,50 @@ int main(void)
         assert(uke_profile_allows(i, UKE_OBSERVE_PEN_DOCK) == (i == UKE_FW_MI304));
         assert(uke_profile_allows(i, UKE_OBSERVE_XM_FRACTION) == allowed);
         assert(uke_profile_allows(i, UKE_OBSERVE_FG_EXTREMA) == allowed);
-        assert(uke_profile_allows(i, UKE_OBSERVE_XM_USB_LINES) == (i == UKE_FW_MI304));
+        assert(uke_profile_allows(i, UKE_OBSERVE_XM_USB_LINES) == allowed);
+        static const struct {
+            int kind;
+            int ids[2][6];
+        } extra[] = {
+            { UKE_OBSERVE_XM_ABSOC, { { 273 }, { 274 } } },
+            { UKE_OBSERVE_XM_VENDORS, { { 238, 239 }, { 239, 240 } } },
+            { UKE_OBSERVE_XM_CHARGER_STATUS, { { 6, 10, 12 }, { 6, 10, 12 } } },
+            { UKE_OBSERVE_XM_CHARGE, { { 187, 236 }, { 187, 237 } } },
+            { UKE_OBSERVE_XM_CONNECTOR_STATUS, { { 56, 128, 246, 247, 253 }, { 56, 128, 247, 248, 254 } } },
+            { UKE_OBSERVE_XM_USB_LINES, { { 248, 249, 250, 251, 254, 255 }, { 249, 250, 251, 252, 255, 256 } } },
+            { UKE_OBSERVE_XM_SMART_POLICY, { { 119, 120 }, { 119, 120 } } },
+            { UKE_OBSERVE_XM_AFP_TEMPERATURE, { { 125 }, { 125 } } },
+            { UKE_OBSERVE_XM_PEN_HALL, { { 100, 101, 102, 103, 104, 105 }, { 100, 101, 102, 103, 104, 105 } } },
+            { UKE_OBSERVE_XM_PEN_TX, { { 97, 98, 99, 106, 107 }, { 97, 98, 99, 106, 107 } } },
+            { UKE_OBSERVE_XM_EMERGENCY, { { -1 }, { 208 } } },
+            { UKE_OBSERVE_XM_SPEC_ENABLE, { { -1 }, { 277 } } },
+            { UKE_OBSERVE_XM_PACK_VENDOR, { { -1 }, { 279 } } },
+            { UKE_OBSERVE_XM_CELL_QMAX, { { 271, 272 }, { -1, -1 } } },
+            { UKE_OBSERVE_XM_LIFETIME_MIN, { { 274, 275 }, { -1, -1 } } },
+        };
+        for (unsigned j = 0; j < ARRAY_SIZE(extra); j++) {
+            int kind = extra[j].kind;
+            const int *expected = extra[j].ids[shifted];
+            bool ok = allowed && expected[0] > 0;
+
+            assert(uke_profile_allows(i, kind) == ok);
+            for (int id = 1; id < 287; id++) {
+                bool match = false;
+                for (int k = 0; k < 6; k++) {
+                    if (ok && expected[k] == id) {
+                        assert((unsigned)k < uke_snapshots[kind].count);
+                        assert(uke_snapshot_wire(kind, i, uke_snapshots[kind].fields[k]) == (u32)id);
+                        match = true;
+                    }
+                }
+                assert(uke_snapshot_valid(kind, i, 0x50, id) == match);
+                assert(!uke_snapshot_valid(kind, i, 0x51, id));
+            }
+        }
+        uke_focus_pen_304_observe = false;
+        assert(!uke_snapshot_valid(UKE_OBSERVE_XM_PEN_TX, i, 0x50, 99));
+        assert(!uke_snapshot_valid(UKE_OBSERVE_XM_PEN_HALL, i, 0x50, 101));
+        uke_focus_pen_304_observe = true;
         for (unsigned int n = 0; n < ARRAY_SIZE(old); ++n) {
             u32 wire = shifted ? recent[n] : old[n];
             assert(uke_snapshot_wire(kinds[n], i, old[n]) == wire);
