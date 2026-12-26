@@ -19,6 +19,10 @@ for flag in QCOM_UKE_ABL_DT BOOT_CONFIG; do grep -Fxq "CONFIG_$flag=y" "$config"
 base=$(realpath -e "$3")
 overlay=$(realpath -e "$4")
 live=$(realpath -e "$5")
+camera_fw=
+if [[ -n ${UKE_CAMERA_FIRMWARE_DIR:-} ]]; then
+    camera_fw=$(realpath -e "$UKE_CAMERA_FIRMWARE_DIR")
+fi
 tmp=$(mktemp -d)
 trap 'rm -rf -- "$tmp"' EXIT
 cd "$tmp"
@@ -61,6 +65,13 @@ fi
 cc -std=gnu11 -O2 -Wall -Werror -I. -I"$arch" -I"$fdt" "$here/pc-abl-replay.c" \
     "$fdt"/{fdt,fdt_ro,fdt_rw,fdt_sw,fdt_wip,fdt_addresses,fdt_check,fdt_overlay,fdt_empty_tree,fdt_strerror}.c -o check
 ./check "$base" "$overlay" "$live" >graph
+if [[ -n $camera_fw ]]; then
+    [[ $profiles_seen == OS3.0.304.0.WOZMIXM && -s camera-profiles.h ]] || {
+        echo "Camera firmware replay requires the Global 304 pair and camera profiles" >&2
+        exit 1
+    }
+    bash "$here/pc-camera-firmware.sh" "$root" "$camera_fw" >&2
+fi
 awk -v release="$release" -v baseline="$baseline" -f "$here/pc-abl-compare.awk" \
     "$here/pc-abl-drivers.tsv" graph "$live" >report
 if (( baseline )); then
