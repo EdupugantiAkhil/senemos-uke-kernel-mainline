@@ -1,0 +1,99 @@
+#!/usr/bin/bash
+# SPDX-License-Identifier: GPL-2.0-only
+# Synthetic inputs only. Keep pixel comparisons separate from rate tests.
+set -euo pipefail
+export LC_ALL=C
+umask 077
+ulimit -c 0
+ulimit -f 8192
+frames=120
+size=$((192*108*3/2))
+check_frames() {
+    [[ $(stat -c %s "$1") == $((frames*size)) && $(stat -c %s "$2") == $((frames*size)) ]] || return 1
+    # Compare luma and chroma and follow the bright moving ball in presentation order.
+    # Both NV12 planes have 192-byte stride. Luma occupies the first 108 rows.
+    paste <(od -v -An -tu1 -w16 "$1") <(od -v -An -tu1 -w16 "$2") |
+        awk -v frames="$frames" -v size="$size" '
+        NF!=32 {bad=1; exit}
+        {
+            for(i=1;i<=16;i++) {
+                a=$i; b=$(i+16); d=a-b
+                if(p<192*108) {
+                    err+=d*d
+                    x=p%192; y=int(p/192)
+                    if(a>80) {ax+=x; ay+=y; ac++}
+                    if(b>80) {bx+=x; by+=y; bc++}
+                } else {
+                    uv+=d*d
+                    if(a<112 || a>144) color++
+                }
+                p++
+            }
+            if(p==size) {
+                n++
+                if(ac<3 || bc<3 || !color) {bad=1; exit}
+                ax/=ac; ay/=ac; bx/=bc; by/=bc
+                delta=sqrt((ax-bx)^2+(ay-by)^2)
+                if(delta>peak) peak=delta
+                if(n>1 && (ax-px)^2+(ay-py)^2>=0.25) moves++
+                px=ax; py=ay
+                if(err>worst) worst=err
+                if(uv>uvworst) uvworst=uv
+                p=err=uv=color=ac=bc=ax=ay=bx=by=0
+            }
+        }
+        END {
+            minpsnr=worst?10*log(255*255*192*108/worst)/log(10):999
+            uvpsnr=uvworst?10*log(255*255*192*54/uvworst)/log(10):999
+            printf "frames=%d moving_steps=%d max_center_error_px=%.3f min_luma_psnr_db=%.2f min_chroma_psnr_db=%.2f\n", n,moves,peak,minpsnr,uvpsnr
+            if(bad || n!=frames || p || moves<frames*0.8 || peak>1.5 || minpsnr<35 || uvpsnr<30) exit 1
+        }'
+}
+find_factory() {
+    local role=$1 suffix=$2 codec=$3 path name dev candidate
+    local -a nodes=()
+    for path in /sys/class/video4linux/video*/name; do
+        [[ -r $path && $(<"$path") == "qcom-iris-$role" ]] || continue
+        name=${path%/name}
+        nodes+=("/dev/${name##*/}")
+    done
+    [[ ${#nodes[@]} == 1 ]] || return 1
+    dev=${nodes[0]}
+    [[ $dev =~ ^/dev/video[0-9]+$ && -c $dev && -w $dev && -r $dev ]] || return 1
+    if fuser -s "$dev"; then return 1; fi
+    for candidate in "v4l2$codec$suffix" "v4l2${dev##*/}$codec$suffix"; do
+        if gst-inspect-1.0 "$candidate" 2>/dev/null |
+            awk -v dev="$dev" '$1=="device" && $2==":" {p=1;next}
+                p && $1=="String." {found=($3=="\"" dev "\"");p=0}
+                END {exit !found}'; then
+            echo "$candidate"
+            return 0
+        fi
+    done
+    return 1
+}
+if [[ ${1:-} == --compare && $# == 3 ]]; then
+    check_frames "$2" "$3"
+    exit
+fi
+[[ $# == 1 && $1 == "$(uname -r)" && $EUID != 0 ]] || exit 64
+grep -Fxqz xiaomi,uke /proc/device-tree/compatible
+grep -Fxqz qcom,sm7675 /proc/device-tree/compatible
+command -v fuser >/dev/null
+work=$(mktemp -d "/run/user/$EUID/uke-iris-pixels.XXXXXXXX")
+trap 'find "$work" -xdev -depth -delete' EXIT
+(( $(df -B1 --output=avail "$work" | tail -1)>134217728 ))
+(( $(awk '/MemAvailable:/ {print $2}' /proc/meminfo)>1048576 ))
+branch=(queue max-size-buffers=4 max-size-bytes=0 max-size-time=0)
+sample=(videoscale ! video/x-raw,format=NV12,width=192,height=108 ! filesink sync=false)
+for codec in h264 h265; do
+    enc=$(find_factory encoder enc "$codec")
+    dec=$(find_factory decoder dec "$codec")
+    echo "$codec $enc $dec"
+    timeout -k 3 30 gst-launch-1.0 -q videotestsrc pattern=ball motion=sweep foreground-color=0xffffc020 background-color=0xff12192b num-buffers="$frames" \
+        ! video/x-raw,format=NV12,width=1920,height=1080,framerate=120/1 ! tee name=t \
+        t. ! "${branch[@]}" ! "${sample[@]}" location="$work/ref" \
+        t. ! "${branch[@]}" ! "$enc" ! "${codec}parse" ! "$dec" \
+        ! video/x-raw,format=NV12,width=1920,height=1080 ! "${sample[@]}" location="$work/out"
+    check_frames "$work/ref" "$work/out"
+done
