@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /* Exercise the fitted context-fault path with in-memory queues and no MMIO. */
 #include <assert.h>
+#include <linux/videodev2.h>
+#include <errno.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -30,23 +32,38 @@ static const struct uke_camera_master uke_camera_masters[] = { { { 0x800 }, 0x20
 #define vb2_queue_error(q) ((q)->errors++)
 struct vb2_queue { bool running; unsigned int errors; };
 struct camss_buffer { uint64_t addr[3]; };
-struct v4l2_pix_format_mplane { struct { u32 sizeimage; } plane_fmt[1]; };
+typedef uint64_t dma_addr_t;
+typedef uint8_t u8;
+#define lower_32_bits(n) ((u32)(n))
+#define VFE_WM_VIDEO_FULL_Y 0
+#define VFE_WM_VIDEO_FULL_C 1
+#define VFE_BUS_WM_ADDR_STATUS_0(n) (n)
+#define readl(reg) (*(reg))
+static bool camss_ife860_is_ubwc(u32 fmt)
+{
+	return fmt == V4L2_PIX_FMT_QC08C || fmt == V4L2_PIX_FMT_QC10C;
+}
+struct camss_video {
+	struct vb2_queue vb2_q;
+	struct v4l2_format active_fmt;
+	bool ife860_ubwc;
+	struct { struct { unsigned int data_offset; } plane[2]; } ubwc;
+};
 struct vfe_output {
 	int state, wm_num, stops;
 	struct camss_buffer *buf[2];
-	struct {
-		struct vb2_queue vb2_q;
-		struct { struct { struct v4l2_pix_format_mplane pix_mp; } fmt; } active_fmt;
-	} video_out;
+	struct { unsigned int bus_client; } wm[2];
+	struct { unsigned int active_num; } gen2;
+	struct camss_video video_out;
 };
-struct vfe_line { bool dma_fault; unsigned num_outputs, id; struct vfe_output output[6]; };
+struct vfe_line { bool dma_fault, pix_stalled; unsigned num_outputs, id; struct vfe_output output[6]; };
 struct vfe_device;
 struct vfe_hw_ops {
 	void (*vfe_output_stop)(struct vfe_device *, struct vfe_output *);
 	void (*reg_update)(struct vfe_device *, unsigned);
 };
 struct resource { const struct vfe_hw_ops *hw_ops; unsigned line_num, vfe_num; };
-struct vfe_device { const struct resource *res; struct vfe_line line[4]; bool output_lock; int updates; };
+struct vfe_device { const struct resource *res; struct vfe_line line[4]; bool output_lock; int updates; u32 base[2]; };
 struct camss {
 	struct notifier_block fault_nb;
 	struct iommu_domain *dma_domain;
@@ -113,8 +130,62 @@ static void exercise(unsigned sid, unsigned size, int offset)
 			assert(cam.vfe[i].line[j].dma_fault == (i == 1 && j == 3));
 }
 
+static void paired_completion(u32 format)
+{
+	const struct vfe_hw_ops ops = { stop, update };
+	const struct resource res = { &ops, 4, 1 };
+	struct vfe_device vfe = { .res = &res, .output_lock = true };
+	struct vfe_line *line = &vfe.line[3];
+	struct vfe_output *o = &line->output[0];
+	struct camss_video *video = &o->video_out;
+	struct camss_buffer first = { { 0x400000, 0x600000 } };
+	struct camss_buffer second = { { 0x800000, 0xa00000 } };
+	unsigned int y = format == V4L2_PIX_FMT_NV12 ? 0 : 0x3000;
+
+	line->id = 3;
+	line->num_outputs = 1;
+	o->state = VFE_OUTPUT_ON;
+	o->wm_num = 2;
+	o->wm[1].bus_client = 1;
+	o->gen2.active_num = 2;
+	o->buf[0] = &first;
+	o->buf[1] = &second;
+	video->vb2_q.running = true;
+	video->active_fmt.fmt.pix_mp.pixelformat = format;
+	video->ubwc.plane[0].data_offset = y;
+	video->ubwc.plane[1].data_offset = 0x200000;
+	assert(!vfe_780_pix_consumed(&vfe, o));
+	video->ife860_ubwc = true;
+	vfe.base[0] = (first.addr[0] + y) >> 8;
+	vfe.base[1] = first.addr[1] >> 8;
+	assert(!vfe_780_pix_consumed(&vfe, o));
+	for (unsigned int i = 0; i < 2; i++) {
+		for (unsigned int bit = 0; bit < 32; bit++) {
+			vfe.base[i] ^= 1U << bit;
+			assert(vfe_780_pix_consumed(&vfe, o) == -EIO);
+			vfe.base[i] ^= 1U << bit;
+		}
+	}
+	o->wm[1].bus_client = 0;
+	assert(vfe_780_pix_consumed(&vfe, o) == -EINVAL);
+	o->wm[1].bus_client = 1;
+	o->buf[1] = NULL;
+	assert(vfe_780_pix_consumed(&vfe, o) == -ENOBUFS);
+	o->buf[1] = &second;
+	vfe.base[1] = second.addr[1] >> 8;
+	assert(vfe_780_pix_consumed(&vfe, o) == -EIO);
+	vfe_fault_line(&vfe, line, NULL);
+	assert(line->pix_stalled && !line->dma_fault);
+	assert(o->stops == 1 && vfe.updates == 1 && video->vb2_q.errors == 1);
+	assert(o->buf[0] == &first && o->buf[1] == &second);
+}
+
 int main(void)
 {
+	paired_completion(V4L2_PIX_FMT_NV12);
+	paired_completion(V4L2_PIX_FMT_QC08C);
+	paired_completion(V4L2_PIX_FMT_QC10C);
+	puts("PIX: 3 formats, 192 corrupted addresses, mixed slots and queue starvation rejected");
 	for (int i = -1; i <= 1; i++) {
 		exercise(0x800, 1634304, i);
 		exercise(0x820, 3162112, i);
