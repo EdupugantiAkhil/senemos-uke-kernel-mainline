@@ -35,5 +35,9 @@ _Static_assert(__builtin_offsetof(Request, capability) == 8, "reply offset");
 _Static_assert(__builtin_offsetof(Request, reserved) == 12, "reserved offset");
 _Static_assert(sizeof(((Request *)0)->reserved) == 16, "reserved size");
 _Static_assert(FASTRPC_IOCTL_GET_DSP_INFO == 0xc01c520dUL, "ukectl ioctl number");
+_Static_assert(sizeof(struct fastrpc_invoke_fenced) == 24, "fenced invoke size");
+_Static_assert(__builtin_offsetof(struct fastrpc_invoke_fenced, fence_fd) == 16, "input fence offset");
+_Static_assert(FASTRPC_IOCTL_INVOKE_FENCED == 0x4018520eUL, "input ioctl");
+_Static_assert(FASTRPC_IOCTL_INVOKE_COMPLETE == 0x4018520fUL, "completion ioctl");
 C
 echo 'PASS ARM64 GET_DSP_INFO layout and request number'

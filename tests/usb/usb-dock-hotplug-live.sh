@@ -13,7 +13,7 @@ usage() {
 [[ $# -ge 2 ]] || usage
 operation=$1
 expected=$2
-[[ $expected =~ ^[0-9]+\.[0-9]+\.[0-9]+-[0-9]+-unstable$ ]] || usage
+[[ $expected =~ ^[0-9]+\.[0-9]+\.[0-9]+-[0-9]+-(unstable|senemos|senemos-development)$ ]] || usage
 [[ $(uname -m) == aarch64 && $(uname -r) == "$expected" ]]
 grep -zFxq xiaomi,uke /sys/firmware/devicetree/base/compatible
 grep -zFxq qcom,sm7675 /sys/firmware/devicetree/base/compatible
@@ -47,9 +47,9 @@ case "$operation" in
         rows=$(journalctl -k -b --after-cursor "$4" --no-pager -o json \
             --output-fields=MESSAGE,PRIORITY | jq -rc '
             select(.MESSAGE | type == "string")
-            | select(.MESSAGE | test("dwc3|xhci|ucsi|type.?c|pmic[ _-]glink|QMP|msm[ _-]dp|displayport|r8152"; "i"))
+            | select(.MESSAGE | test("dwc3|xhci|ucsi|type.?c|pmic[ _-]glink|QMP|msm[ _-]dp|displayport|r8152|usb[0-9]+-port[0-9]+|eusb2"; "i"))
             | select(((.PRIORITY // "7") | tonumber) <= 3
-              or (.MESSAGE | test("\\bEBUSY\\b|device or resource busy|\\b(?:ret(?:urn(?:ed)?)?|err(?:or)?|failed|status|result)[:= ]*-16(?:\\D|$)"; "i")))
+              or (.MESSAGE | test("unable to enumerate|attempt power cycle|\\bEBUSY\\b|device or resource busy|\\b(?:ret(?:urn(?:ed)?)?|err(?:or)?|failed|status|result)[:= ]*-16(?:\\D|$)"; "i")))
             | {priority: .PRIORITY,
                message: (.MESSAGE | gsub("([0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}"; "[address]"))}')
         if [[ -n $rows ]]; then printf '%s\n' "$rows"; exit 1; fi
