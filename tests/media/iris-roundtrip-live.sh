@@ -10,37 +10,43 @@ frames=120
 size=$((192*108*3/2))
 check_frames() {
     [[ $(stat -c %s "$1") == $((frames*size)) && $(stat -c %s "$2") == $((frames*size)) ]] || return 1
-    # Compare luma and follow the bright moving ball in presentation order.
+    # Compare luma and chroma and follow the bright moving ball in presentation order.
     # Both NV12 planes have 192-byte stride. Luma occupies the first 108 rows.
     paste <(od -v -An -tu1 -w16 "$1") <(od -v -An -tu1 -w16 "$2") |
         awk -v frames="$frames" -v size="$size" '
         NF!=32 {bad=1; exit}
         {
             for(i=1;i<=16;i++) {
+                a=$i; b=$(i+16); d=a-b
                 if(p<192*108) {
-                    a=$i; b=$(i+16); d=a-b; err+=d*d
+                    err+=d*d
                     x=p%192; y=int(p/192)
                     if(a>80) {ax+=x; ay+=y; ac++}
                     if(b>80) {bx+=x; by+=y; bc++}
+                } else {
+                    uv+=d*d
+                    if(a<112 || a>144) color++
                 }
                 p++
             }
             if(p==size) {
                 n++
-                if(ac<3 || bc<3) {bad=1; exit}
+                if(ac<3 || bc<3 || !color) {bad=1; exit}
                 ax/=ac; ay/=ac; bx/=bc; by/=bc
                 delta=sqrt((ax-bx)^2+(ay-by)^2)
                 if(delta>peak) peak=delta
                 if(n>1 && (ax-px)^2+(ay-py)^2>=0.25) moves++
                 px=ax; py=ay
                 if(err>worst) worst=err
-                p=err=ac=bc=ax=ay=bx=by=0
+                if(uv>uvworst) uvworst=uv
+                p=err=uv=color=ac=bc=ax=ay=bx=by=0
             }
         }
         END {
             minpsnr=worst?10*log(255*255*192*108/worst)/log(10):999
-            printf "frames=%d moving_steps=%d max_center_error_px=%.3f min_luma_psnr_db=%.2f\n", n,moves,peak,minpsnr
-            if(bad || n!=frames || p || moves<frames*0.8 || peak>1.5 || minpsnr<35) exit 1
+            uvpsnr=uvworst?10*log(255*255*192*54/uvworst)/log(10):999
+            printf "frames=%d moving_steps=%d max_center_error_px=%.3f min_luma_psnr_db=%.2f min_chroma_psnr_db=%.2f\n", n,moves,peak,minpsnr,uvpsnr
+            if(bad || n!=frames || p || moves<frames*0.8 || peak>1.5 || minpsnr<35 || uvpsnr<30) exit 1
         }'
 }
 find_factory() {
@@ -84,7 +90,7 @@ for codec in h264 h265; do
     enc=$(find_factory encoder enc "$codec")
     dec=$(find_factory decoder dec "$codec")
     echo "$codec $enc $dec"
-    timeout -k 3 30 gst-launch-1.0 -q videotestsrc pattern=ball motion=sweep num-buffers="$frames" \
+    timeout -k 3 30 gst-launch-1.0 -q videotestsrc pattern=ball motion=sweep foreground-color=0xffffc020 background-color=0xff12192b num-buffers="$frames" \
         ! video/x-raw,format=NV12,width=1920,height=1080,framerate=120/1 ! tee name=t \
         t. ! "${branch[@]}" ! "${sample[@]}" location="$work/ref" \
         t. ! "${branch[@]}" ! "$enc" ! "${codec}parse" ! "$dec" \
