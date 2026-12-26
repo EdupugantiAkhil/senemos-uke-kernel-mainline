@@ -15,7 +15,7 @@ build=$(realpath -e -- "$3")
 android=$(realpath -e -- "$4")
 source=$(<"$repo/source-commit")
 release=$(<"$build/include/config/kernel.release")
-[[ $source =~ ^[a-f0-9]{40}$ && $release =~ ^[0-9]+[.][0-9]+[.][0-9]+-[1-9][0-9]*-unstable$ ]]
+[[ $source =~ ^[a-f0-9]{40}$ && $release =~ ^[0-9]+[.][0-9]+[.][0-9]+-[1-9][0-9]*-(unstable|senemos-development|senemos)$ ]]
 [[ ! -e $android/final && ! -L $android/final ]]
 digest() { sha256sum < "$1" | cut -d ' ' -f 1; }
 

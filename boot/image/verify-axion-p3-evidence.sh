@@ -49,7 +49,7 @@ if ! jq -en --slurpfile locks "$lock" --slurpfile manifests "$manifest" --slurpf
     $receipt.system_companion as $system |
     all($manifests, $receipts; length == 1) and
     ($boot_manifest | .schema_version == 1 and .architecture == "aarch64" and
-        (.release_id | test("^[0-9]+[.][0-9]+[.][0-9]+-[1-9][0-9]*-unstable$")) and
+        (.release_id | test("^[0-9]+[.][0-9]+[.][0-9]+-[1-9][0-9]*-(unstable|senemos-development|senemos)$")) and
         .boot.boot_sha256 == $boot and (.module_inventory_sha256 | hash) and
         (.android_bootstrap | .release_id == $boot_manifest.release_id and
             .profile_id == $lock.profile_id and .ota_sha256 == $lock.ota_sha256 and

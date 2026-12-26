@@ -5,6 +5,7 @@ set -Eeuo pipefail
 export LC_ALL=C
 umask 077
 [[ $# == 1 ]]
+here=$(dirname "$(realpath -e "$0")")
 cd "$1"
 sha256sum -c --strict inputs.sha256
 id=$(<build-id)
@@ -19,8 +20,8 @@ cd "$work"
 mkdir expected trust src root
 rpm2cpio ../worker/*.src.rpm | (cd expected; cpio -idm --quiet --no-absolute-filenames --no-preserve-owner)
 read -r kid version members <expected/kernel-input
-[[ $version =~ ^7[.]3[.]8-[1-9][0-9]*$ && $kid =~ ^[1-9][0-9]{6,9}$ && $members =~ ^[a-f0-9]{64}$ ]]
-krel=$version-unstable
+[[ $kid =~ ^[1-9][0-9]{6,9}$ && $members =~ ^[a-f0-9]{64}$ ]]
+krel=$(bash "$here/dev-release.sh" "$version")
 evr=$version.fc46
 rpmfile=$name-$evr.noarch.rpm
 fetch=(curl -qfsSL --proto '=https' --max-time 45 --max-filesize 4000000)

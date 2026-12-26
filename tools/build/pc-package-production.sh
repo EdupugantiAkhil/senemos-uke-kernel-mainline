@@ -15,11 +15,12 @@ cd "$work"
 evr=$(<evr)
 [[ $evr =~ ^7[.]4[.]0-([1-9][0-9]*)[.]fc46$ ]]
 rev=${BASH_REMATCH[1]}
-krel=${evr%.fc46}-unstable
 family=senemos-uke-linux-kernel-mainline-unstable
 if [[ ${srpm##*/} == senemos-uke-linux-kernel-mainline-dev-7.4.0-*.fc46.src.rpm ]]; then
     family=senemos-uke-linux-kernel-mainline-dev
 fi
+krel=${evr%.fc46}-unstable
+if [[ $family == *-dev ]] && (( rev >= 16 )); then krel=${evr%.fc46}-senemos-development; fi
 [[ $(sha256sum <"$srpm" |cut -d' ' -f1) == "$sha" ]]
 export GNUPGHOME=$state/production-keys
 if [[ ! -e $GNUPGHOME && ! -L $GNUPGHOME ]]; then

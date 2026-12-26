@@ -43,6 +43,7 @@ query=(rpm -qp --dbpath "$trust")
 metadata_format='%{NAME} %{VERSION} %{RELEASE} %{ARCH} %{EPOCHNUM} %{SOURCEPACKAGE} %{SOURCERPM} %{FILEDIGESTALGO}'
 core_metadata=$("${query[@]}" --qf "$metadata_format" "$core")
 read -r name version revision architecture epoch source_type origin digest_algorithm <<< "$core_metadata"
+if [[ $name == senemos-uke-linux-kernel-mainline-dev-core ]]; then family=senemos-uke-linux-kernel-mainline-dev; fi
 [[ $name == "$family-core" && $architecture == aarch64 && $epoch == 0 &&
    $source_type == '(none)' && $digest_algorithm == 8 &&
    $version =~ ^[1-9][0-9]*\.[0-9]+\.[0-9]+$ && $revision =~ ^[1-9][0-9]*\.fc[0-9]+$ &&
@@ -51,6 +52,10 @@ source_metadata=$("${query[@]}" --qf "$metadata_format" "$source")
 [[ $source_metadata == "$family $version $revision aarch64 0 1 (none) 8" ]]
 
 release=$version-${revision%%.*}-unstable
+if [[ $family == *-dev && $version == 7.4.0 ]] && (( ${revision%%.*} >= 16 )); then
+    release=$version-${revision%%.*}-senemos-development
+    rpm -qp --dbpath "$trust" --qf '[%{PROVIDENAME}\n]' "$core" | grep -Fx "kernel-uname-r($release)" >/dev/null
+fi
 modules=usr/lib/modules/$release
 updates=usr/lib/senemos/kernel-updates/$release
 share=usr/share/senemos/uke/$release

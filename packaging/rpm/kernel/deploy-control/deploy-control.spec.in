@@ -1,9 +1,9 @@
 # SPDX-License-Identifier: GPL-2.0-only
 # Kernel companion. Keep exactly the same EVR and install-only lifecycle.
-%global krel %{version}-@REV@-unstable
+%global krel %{version}-@REV@-@TAG@
 %global directory %{_libexecdir}/senemos/deploy-control/%{krel}
 Name: senemos-uke-linux-kernel-mainline-dev-deploy-control
-Version: 7.3.8
+Version: @VERSION@
 Release: @REV@%{?dist}
 Summary: Offline integrity verification for the Senemos Uke kernel
 License: GPL-2.0-only
@@ -17,6 +17,7 @@ Source3: check-tree.sh
 Source4: project.gpg
 Source6: check-boot.sh
 Source7: inspect-embedded-initramfs.sh
+Source8: dev-release.sh
 Provides: installonlypkg(kernel)
 Requires: coreutils
 Requires: findutils
@@ -32,9 +33,10 @@ verify command with an optional mounted root directory.
 %prep
 %setup -q -c -T
 grep -Fx '@ID@ %{version}-@REV@ @MEMBERS@' %{SOURCE0}
-for script in %{SOURCE1} %{SOURCE2} %{SOURCE3} %{SOURCE6} %{SOURCE7}; do bash -n "$script"; done
+for script in %{SOURCE1} %{SOURCE2} %{SOURCE3} %{SOURCE6} %{SOURCE7} %{SOURCE8}; do bash -n "$script"; done
 
 %build
+test "$(bash %{SOURCE8} %{version}-@REV@)" = "%{krel}"
 bash %{SOURCE2} @ID@ %{version}-@REV@ @MEMBERS@ %{SOURCE4} "$PWD/SHA256SUMS"
 
 %install
@@ -54,5 +56,5 @@ if %{buildroot}%{directory}/verify "$PWD/empty" >/dev/null 2>&1; then exit 1; fi
 %{directory}
 
 %changelog
-* Sat Dec 12 2026 Senemos Uke contributors - 7.3.8-@REV@
+* Sat Dec 12 2026 Senemos Uke contributors - @VERSION@-@REV@
 - Verify the published ARM64 artifacts for the matching kernel release.

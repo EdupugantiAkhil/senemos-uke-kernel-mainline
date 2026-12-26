@@ -291,7 +291,7 @@ fn first_stage(args: &[OsString]) -> Result<()> {
         return Err("Output already exists".into());
     }
     let release = String::from_utf8(output(command("jq").args(["-er",
-        r#"select(.schema_version == 1 and .architecture == "aarch64") | .release_id | select(test("^[0-9]+\\.[0-9]+\\.[0-9]+-[1-9][0-9]*-unstable$"))"#,
+        r#"select(.schema_version == 1 and .architecture == "aarch64") | .release_id | select(test("^[0-9]+\\.[0-9]+\\.[0-9]+-[1-9][0-9]*-(unstable|senemos-development|senemos)$"))"#,
     ]).arg(&manifest))?)?;
     let release = release
         .strip_suffix('\n')

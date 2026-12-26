@@ -9,7 +9,7 @@ select(all([$manifest,$system,$vendor,$pins,$image][];length==1)) |
 $manifest[0] as $m | $system[0] as $s | $vendor[0] as $v | $pins[0] as $p |
 $image[0] as $i | $m.android_bootstrap as $a | $s.init_rpm as $r |
 select(($p|gms) and ($s|gms) and ($v|gms) and ($a|gms) and
-       ($p.release_id|test("^[0-9]+[.][0-9]+[.][0-9]+-[1-9][0-9]*-unstable$")) and
+       ($p.release_id|test("^[0-9]+[.][0-9]+[.][0-9]+-[1-9][0-9]*-(unstable|senemos-development|senemos)$")) and
        ($p|all(.core_sha256,.srpm_sha256,.source644_sha256,.vbmeta_system_sha256,.avbpubkey_sha256,
             .system_prelink_sha256,.logical_images_sha256,.init_rpm_sha256;sha))) |
 select($i.evidence=="offline-image-comparison" and

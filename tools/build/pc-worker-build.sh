@@ -98,6 +98,11 @@ spec=$top/SPECS/$family.spec
 evr=$(<evr)
 [[ $evr =~ ^7[.]4[.]0-[1-9][0-9]*[.]fc46$ ]]
 rpmspec --define "_topdir $top" -P "$spec" >expanded.spec
+rev=${evr#*-}
+rev=${rev%.fc46}
+krel=${evr%.fc46}-unstable
+if [[ $family == *-dev ]] && (( rev >= 16 )); then krel=${evr%.fc46}-senemos-development; fi
+grep -Fxq "Provides: kernel-uname-r($krel)" expanded.spec
 grep -Fq -- '--set-str INITRAMFS_SOURCE "/builddir/build/native-kernel-out/boot-initramfs.cpio.gz"' expanded.spec
 rpmspec --define "_topdir $top" -q --rpms \
     --qf 'package %{NAME}-%{VERSION}-%{RELEASE}.%{ARCH}\n[%{REQUIRENAME} %{REQUIREFLAGS:depflags} %{REQUIREVERSION}\n]' \
@@ -267,7 +272,7 @@ CPP
     dracut --conf /dev/null --confdir /builddir/empty --tmpdir /builddir \
         --no-hostonly --no-hostonly-cmdline --no-early-microcode --no-kernel --gzip \
         --omit 'network plymouth crypt systemd-cryptsetup syslog lvm mdraid btrfs i18n' \
-        /builddir/probe.cpio.gz "${evr%.fc46}-unstable"
+        /builddir/probe.cpio.gz "$krel"
     gzip -cd probe.cpio.gz | cpio --quiet -it >archive
     for entry in bash cat grep;do grep -Fxq "usr/bin/$entry" archive;done
     if grep -F 'opt/pc/' archive;then exit 1;fi

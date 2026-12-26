@@ -34,7 +34,10 @@ evr=$("${query[@]}" --qf '%{VERSION}-%{RELEASE}' "$srpm")
 [[ $evr =~ ^7[.]4[.]0-[1-9][0-9]*[.]fc46$ ]]
 [[ ${srpm##*/} == "$family-$evr.src.rpm" ]]
 [[ $("${query[@]}" --qf '%{NAME}:%{ARCH}:%{SOURCEPACKAGE}' "$srpm") == "$family:aarch64:1" ]]
+rev=${evr#*-}
+rev=${rev%.fc46}
 krel=${evr%.fc46}-unstable
+if [[ $family == *-dev ]] && (( rev >= 16 )); then krel=${evr%.fc46}-senemos-development; fi
 rpm2cpio "$srpm" | cpio -idm --quiet --no-preserve-owner --no-absolute-filenames \
     ./senemos-native-profile-7.3.5.tar.xz ./o82-ambient.tar.xz ./uke-kernel-devel.tar.xz
 tar -xJf senemos-native-profile-7.3.5.tar.xz native-profile/tests/kernel-module-signatures-contract.sh
@@ -63,6 +66,7 @@ verify_rpm() {
             grep -Fxq 'uke-control(critical-rollback-v1) >= 1' requires ;;
         "$family-core")
             "${query[@]}" --provides "$file" >provides
+            grep -Fxq "kernel-uname-r($krel)" provides
             for item in boot core dtbs modules;do
                 grep -Fxq "$family-$item = $evr" provides
             done ;;

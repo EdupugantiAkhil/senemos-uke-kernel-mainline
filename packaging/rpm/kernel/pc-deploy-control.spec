@@ -1,6 +1,10 @@
 # SPDX-License-Identifier: GPL-2.0-only
 # Offline companion for the local production recipe. No COPR build identity.
+%if "%{?pc_family}" == "senemos-uke-linux-kernel-mainline-dev" && "%{?pc_version}" == "7.4.0" && %{pc_revision} >= 16
+%global krel %{version}-%{pc_revision}-senemos-development
+%else
 %global krel %{version}-%{pc_revision}-unstable
+%endif
 %global directory %{_libexecdir}/senemos/deploy-control/%{krel}
 Name: %{?pc_family}%{!?pc_family:senemos-uke-linux-kernel-mainline-unstable}-deploy-control
 Version: %{?pc_version}%{!?pc_version:7.3.8}

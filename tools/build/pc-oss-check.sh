@@ -14,7 +14,7 @@ check_archive() {
         '.publication[$key]==$digest' "$composition" >/dev/null
 }
 check_archive gem_wc uke-gem-wc-738.tar.xz
-if [[ $release == 7.4.0-*-unstable ]];then
+if [[ $release =~ ^7[.]4[.]0-[1-9][0-9]*-(unstable|senemos-development)$ ]];then
     check_archive linux_739 uke-739.tar.xz
     check_archive linux_740 linux-7.4.tar.xz
     check_archive uke_740 uke-740.tar.xz

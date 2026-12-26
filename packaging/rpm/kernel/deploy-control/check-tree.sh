@@ -4,6 +4,8 @@ set -Eeuo pipefail
 export LC_ALL=C
 trap 'echo "Signed payload validation failed at line $LINENO" >&2' ERR
 krel=$1
+is74=false
+if [[ $krel =~ ^7[.]4[.]0-[1-9][0-9]*-(unstable|senemos-development)$ ]]; then is74=true; fi
 mod=root/usr/lib/modules/$krel
 devel=root/usr/src/kernels/$krel
 bundle=root/usr/lib/senemos/kernel-updates/$krel
@@ -40,7 +42,7 @@ if [[ -d root/usr/share/doc/senemos-uke-linux-kernel-mainline-dev ]]; then famil
 cp o82-ambient/retained-modules.txt retained
 sort -cu retained
 promoted=(drivers/media/i2c/ov08d10.ko drivers/media/i2c/ov13b10.ko drivers/media/common/videobuf2/videobuf2-vmalloc.ko)
-if [[ $krel == 7.4.0-9-unstable ]]; then
+if [[ $is74 == true ]]; then
     for flag in PNFS_BLOCK PNFS_BLOCK_LAYOUT PNFS_SCSI_LAYOUT; do
         grep -Fxq "CONFIG_$flag=y" "$mod/config"
     done
@@ -63,14 +65,14 @@ if [[ $krel == 7.4.0-9-unstable ]]; then
     done
     modinfo -F alias "$mod/kernel/drivers/media/i2c/maxim-serdes/max96724.ko.zst" | grep -F 'maxim,max96712'
 fi
-[[ $krel =~ ^7[.]3[.]([89])-([1-9][0-9]*)-unstable$ || $krel == 7.4.0-9-unstable ]]
-if [[ $krel == 7.4.0-9-unstable ]] || [[ ${BASH_REMATCH[1]} == 9 ]] || (( BASH_REMATCH[2] >= 35 )); then
+[[ $krel =~ ^7[.]3[.]([89])-([1-9][0-9]*)-unstable$ || $is74 == true ]]
+if [[ $is74 == true ]] || [[ ${BASH_REMATCH[1]} == 9 ]] || (( BASH_REMATCH[2] >= 35 )); then
     for flag in WIREGUARD NET_IP_TUNNEL CRYPTO_LIB_CHACHA; do grep -Fxq "CONFIG_$flag=y" "$mod/config"; done
     promoted+=(lib/crypto/libchacha.ko net/ipv4/ip_tunnel.ko)
 fi
 # The netd profile links ESP algorithms and the NFLOG transport into Image.
 # Require the complete set, including PF_KEY as a loadable module.
-if [[ $krel == 7.4.0-9-unstable ]] || { [[ $krel =~ ^7[.]3[.]9-([1-9][0-9]*)-unstable$ ]] && (( BASH_REMATCH[1] >= 61 )); }; then
+if [[ $is74 == true ]] || { [[ $krel =~ ^7[.]3[.]9-([1-9][0-9]*)-unstable$ ]] && (( BASH_REMATCH[1] >= 61 )); }; then
     for flag in XFRM_USER XFRM_INTERFACE XFRM_MIGRATE XFRM_STATISTICS INET_ESP INET6_ESP \
                 NETFILTER_XT_TARGET_NFLOG NETFILTER_XT_MATCH_U32 NETFILTER_NETLINK_LOG \
                 CRYPTO_CTR CRYPTO_GCM CRYPTO_SEQIV; do

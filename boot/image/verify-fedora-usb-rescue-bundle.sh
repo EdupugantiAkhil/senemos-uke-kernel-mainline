@@ -39,7 +39,7 @@ read -r release source < <(jq -er '
         .boot.kernel_sha256 == .image_sha256 and .boot.kernel_bytes == .image_bytes and
         .boot.initramfs_sha256 == .initramfs_sha256 and .boot.initramfs_bytes == .initramfs_bytes) |
     .kernel | select(.architecture == "aarch64") |
-    select(.kernel_release | test("^[1-9][0-9]*[.][0-9]+[.][0-9]+-[1-9][0-9]*-unstable$")) |
+    select(.kernel_release | test("^[1-9][0-9]*[.][0-9]+[.][0-9]+-[1-9][0-9]*-(unstable|senemos-development|senemos)$")) |
     select(.kernel_source_commit | test("^[a-f0-9]{40}$")) |
     [.kernel_release, .kernel_source_commit] | @tsv
 ' "$work/receipt.json")

@@ -40,9 +40,14 @@ format='%{NAME} %{VERSION} %{RELEASE} %{ARCH}\n'
 core_nevra=$(rpm -qp --dbpath "$trust" --qf "$format" "$core_rpm")
 read -r core_name version rpm_release architecture <<< "$core_nevra"
 package=senemos-uke-linux-kernel-mainline-unstable
+if [[ $core_name == senemos-uke-linux-kernel-mainline-dev-core ]]; then package=senemos-uke-linux-kernel-mainline-dev; fi
 [[ $core_name == "$package-core" && $architecture == aarch64 ]]
 [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && $rpm_release =~ ^[0-9]+(\.[A-Za-z0-9_]+)*$ ]]
 release=$version-${rpm_release%%.*}-unstable
+if [[ $package == *-dev && $version == 7.4.0 ]] && (( ${rpm_release%%.*} >= 16 )); then
+    release=$version-${rpm_release%%.*}-senemos-development
+    rpm -qp --dbpath "$trust" --qf '[%{PROVIDENAME}\n]' "$core_rpm" | grep -Fx "kernel-uname-r($release)" >/dev/null
+fi
 
 if [[ $historical == true ]]; then
     proof_nevra=$(rpm -qp --dbpath "$trust" --qf "$format" "$proof_rpm")

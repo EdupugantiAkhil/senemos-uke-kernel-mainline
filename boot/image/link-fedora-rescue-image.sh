@@ -51,7 +51,7 @@ exec {build_lock}< "$build"
 flock -n "$build_lock"
 [[ ! -e $built && ! -L $built && ! -e $output && ! -L $output ]]
 release=$(<"$build/include/config/kernel.release")
-[[ $release =~ ^[0-9]+\.[0-9]+\.[0-9]+-[1-9][0-9]*-unstable$ ]]
+[[ $release =~ ^[0-9]+\.[0-9]+\.[0-9]+-[1-9][0-9]*-(unstable|senemos-development|senemos)$ ]]
 
 require_config() {
     local flag
