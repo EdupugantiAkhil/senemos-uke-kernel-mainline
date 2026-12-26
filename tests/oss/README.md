@@ -101,6 +101,12 @@ wrapped messages, incomplete writes and stale transaction IDs. An unrelated
 event is ignored by this parser. No firmware is loaded and a successful test
 does not establish a working EVA session or motion estimation accuracy.
 
+With the local CVP commands applied, run
+`bash tools/build/pc-eva-local.sh "$tree"` with GCC and Clang. It compiles
+the driver DMA paths against a host fixture and checks pool bounds, alias
+rejection, translation failures and release ordering. The PC camera firmware
+check also exercises the peer and acknowledgement gates.
+
 ## External module headers
 
 Run `bash tests/oss/test-active-devel.sh PARENT_SPEC` with the cumulative
