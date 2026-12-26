@@ -51,3 +51,12 @@ ADSP_LIBRARY_PATH="$lib" timeout -k 2 26 /usr/bin/uke-htp -- \
 The control compares four fields from a synchronous 24-byte reply
 and an asynchronous DMA-BUF reply. It ignores structure padding. This
 is independent of the two-pass integrity check.
+
+When the kernel exposes `/sys/firmware/uke/fastrpc/listener_shutdowns`,
+compare it alongside `rpc_errors`, `rpc_interruptions` and `last_error`
+from a separate privileged observer. Keep the client unprivileged.
+For an isolated successful run, expect no new errors or interruptions,
+an unchanged last error, and zero calls in flight after process exit.
+A pending listener may return DSP AEE_EBADSTATE during successful process
+exit. Count one shutdown for that pair and none when no listener was
+waiting. A shutdown alone does not establish transfer success.

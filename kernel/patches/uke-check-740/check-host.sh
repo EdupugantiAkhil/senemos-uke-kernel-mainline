@@ -19,11 +19,17 @@ for name in io gem; do
         manifest=cumulative-io.sha256
         if grep -q "^#define FASTRPC_IOCTL_INVOKE_ASYNC" "$kernel/include/uapi/misc/fastrpc.h"; then
             manifest=synx.sha256
+            if grep -q "^static enum uke_rpc_op fastrpc_uke_op(" "$kernel/drivers/misc/fastrpc.c"; then
+                manifest=listener.sha256
+            fi
             synx=1
         fi
         (cd "$kernel"; sha256sum --strict -c "$here/$manifest")
         if ((synx)); then
             bash "$here/check-synx.sh" "$kernel"
+            if [[ $manifest == listener.sha256 ]]; then
+                bash "$here/check-listener.sh" "$kernel"
+            fi
         fi
         mkdir "$tmp/io"
         cp "$layer"/{pc-camera.c,pc-rpc.c,check.sh} "$tmp/io/"
