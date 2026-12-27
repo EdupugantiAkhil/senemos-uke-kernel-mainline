@@ -154,6 +154,9 @@ if grep -q "^static int eva_ipc_start(" "$media/sm7675-eva-platform.c"; then
     fi
     if grep -Fq 'sysfs_streq(buf, "run-local-init")' "$media/sm7675-eva-platform.c"; then
         owner_flags+=(-DTEST_EVA_LOCAL)
+        if grep -Fq 'uke_eva_ipc, "local-v2"' "$media/sm7675-eva-platform.c"; then
+            owner_flags+=(-DTEST_EVA_DELAYED_ACK)
+        fi
     fi
 fi
 "${CC:-cc}" -std=gnu11 -O2 -Wall -Werror "${owner_flags[@]}" -I. -I"$media" "$here/pc-camera-ipc.c" -o ipc
