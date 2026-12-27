@@ -143,6 +143,13 @@ For kernels that delegate MVS1 power control, include the built-in
 queue publication and another during the DMA idle check. Verify the
 controller and execution domains are both off after each successful stop.
 
+For one packed NV12 motion request, include `sm7675_eva_motion_ioctl`
+in the same task filter. Supply the input geometry explicitly, for example
+`gawk -v mode=motion -v geometry=1920x1080 -v drain=1 -v handoff=1 -f tests/media/eva-retirement.awk "$capture"`.
+The reader checks the private padded images and both persistent buffers
+for 640x480, 1280x720, 1920x1080 and 3840x2160. Use a separate trace
+per request. Shared DMA-BUF input has a different lifetime.
+
 ## EVA optical flow sizing
 
 Build `tests/media/eva-of-layout.rs` with `rustc --edition=2021` on the
