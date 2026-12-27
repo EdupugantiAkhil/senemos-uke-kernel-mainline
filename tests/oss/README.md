@@ -304,7 +304,10 @@ DRAINED <completed-frame-count>
 Use consecutive sequence numbers, presentation timestamps at 60 Hz and
 actual completion times from CLOCK_BOOTTIME. Record DRAINED after a
 successful drain. The check requires continuous output, matching formats
-and full window coverage within one frame. It compares joules per delivered
+and full window coverage within one frame. Use the current sampler to
+include CPU and GPU governors and frequency limits in Hz at the start
+and end of each run. The four snapshots must match. Intermediate policy
+changes are not measured. It compares joules per delivered
 frame, average power and mean and peak occupied CPU/GPU frequencies.
 Status 1 indicates an increase and 65 indicates unusable measurements.
 Check pixels and buffer retirement separately. Omit `--video60` for a

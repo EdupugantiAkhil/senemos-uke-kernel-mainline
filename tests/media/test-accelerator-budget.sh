@@ -9,6 +9,9 @@ window() {
     local n f d
     printf 'WINDOW uhd-60 %064d kernel 100 30\n' 1
     for d in policy0 policy3 policy7 gpu; do
+        printf 'LIMIT START %s schedutil 100000000 200000000\n' "$d"
+    done
+    for d in policy0 policy3 policy7 gpu; do
         printf 'START %s 100000000 10\nSTART %s 200000000 0\n' "$d" "$d"
     done
     for ((n=$1;n<=$1+30;n++)); do
@@ -18,6 +21,9 @@ window() {
         f=3010
         if [[ $d == gpu ]]; then f=30010; fi
         printf 'STOP %s 100000000 %s\nSTOP %s 200000000 0\n' "$d" "$f" "$d"
+    done
+    for d in policy0 policy3 policy7 gpu; do
+        printf 'LIMIT STOP %s schedutil 100000000 200000000\n' "$d"
     done
     echo END
 }
@@ -51,6 +57,12 @@ check 65 's/uhd-60/fhd-60/'
 check 65 '/^END/d'
 check 65 '/^START policy7 200/d'
 check 65 '/^STOP gpu/d'
+check 65 '/^LIMIT START gpu/d'
+check 65 's/^LIMIT STOP policy7 schedutil/LIMIT STOP policy7 performance/'
+check 65 '/^LIMIT STOP policy0 /s/200000000/210000000/'
+check 65 '/^LIMIT /s/100000000/110000000/'
+check 65 '/^LIMIT STOP policy3 /p'
+check 65 '/^LIMIT /d'
 cp base trial
 if compare; then exit 1; fi
 frames() {
@@ -78,6 +90,12 @@ check_video() {
 cp original trial
 check_video 0 ''
 grep -Fqx 'joules_per_frame baseline=0.066667 candidate=0.066667' out
+sed '/^LIMIT /d' base >legacy
+sed '/^LIMIT /d' original >other
+"$here/accelerator-budget.sh" legacy other >out
+cp base.frames legacy.frames
+cp trial.frames other.frames
+if "$here/accelerator-budget.sh" --video60 legacy other >out 2>err; then exit 1; fi
 check_video 65 '/^FRAME 91 /d'
 check_video 65 's/^FRAME 91 /FRAME 90 /'
 check_video 65 's/^FRAME 91 [0-9]*/FRAME 91 4/'
@@ -115,7 +133,14 @@ echo 'Validated complete 60 fps delivery against discharging windows'
 mkdir -p cpu/{policy0,policy3,policy7}/stats
 for d in policy0 policy3 policy7; do
     printf '364800 100\n441600 2\n' >"cpu/$d/stats/time_in_state"
+    echo schedutil >"cpu/$d/scaling_governor"
+    echo 364800 >"cpu/$d/scaling_min_freq"
+    echo 1900800 >"cpu/$d/scaling_max_freq"
 done
+mkdir adreno
+echo simple_ondemand >adreno/governor
+echo 255000000 >adreno/min_freq
+echo 950000000 >adreno/max_freq
 cat >gpu <<'TABLE'
      From  :   To
            : 255000000 353000000   time(ms)
@@ -125,8 +150,14 @@ Total transition : 24
 TABLE
 sed -e 's@/sys/devices/system/cpu/cpufreq/@cpu/@g' \
     -e 's@/sys/class/devfreq/3d00000.qcom,kgsl-3d0/trans_stat@gpu@g' \
+    -e 's@/sys/class/devfreq/3d00000.qcom,kgsl-3d0@adreno@g' \
     "$here/accelerator-budget.sh" >collector
 source ./collector
+accelerator_limits START >limits
+grep -Fxq 'LIMIT START policy3 schedutil 364800000 1900800000' limits
+grep -Fxq 'LIMIT START gpu simple_ondemand 255000000 950000000' limits
+echo 1000 >adreno/max_freq
+if accelerator_limits STOP >limits; then exit 1; fi
 accelerator_counters START >data
 [[ $(wc -l <data) == 8 ]]
 grep -Fxq 'START policy3 364800000 100' data

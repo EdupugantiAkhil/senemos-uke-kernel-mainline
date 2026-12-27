@@ -64,10 +64,23 @@ FNR==1 {
         reject("workload, boot or duration")
     header=$0; workload=$2; boot=$3; hz=$5; seconds=$6
     samples=conditions=complete=closing=weighted=0
+    limits=0
     delete start; delete total; delete product; delete peak
     next
 }
 complete { reject("trailing records") }
+$1=="LIMIT" {
+    if (NF!=6 || limits>=8 || $2!=(limits<4 ? "START" : "STOP") ||
+        $3!=domains[1+limits%4] || $4!~/^[a-zA-Z0-9_-]+$/ ||
+        $5!~/^[0-9]{1,10}$/ || $6!~/^[1-9][0-9]{0,9}$/ || $5>$6 ||
+        length(start) || (limits<4 ? samples : !closing))
+        reject("invalid policy snapshot")
+    setting=$4 " " $5 " " $6
+    if (ARGIND==1 && limits<4) policies[$3]=setting
+    else if (policies[$3]!=setting) reject("governor or frequency limits changed")
+    limits++
+    next
+}
 $1=="START" || $1=="STOP" {
     if (NF!=4 || $2!~/^(policy[037]|gpu)$/ || $3!~/^[1-9][0-9]{0,9}$/ ||
         $4!~/^[0-9]{1,14}$/) reject("invalid frequency record")
@@ -111,6 +124,8 @@ $1=="DISCHARGE_SAMPLE" {
 }
 $0=="END" {
     span=(last-first)/200
+    if ((video || limits || length(policies)) && limits!=8)
+        reject("incomplete policy coverage")
     if (length(start) || !closing || samples!=conditions || span+0.01<seconds ||
         span>seconds*1.05 || (ARGIND==2 && (length(bins) || absolute(span-duration)>duration*0.01)))
         reject("incomplete or unequal coverage")

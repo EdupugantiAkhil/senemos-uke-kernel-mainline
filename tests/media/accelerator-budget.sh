@@ -5,6 +5,30 @@
 # Compare the two logs on the PC with this script baseline.tsv candidate.tsv.
 # The label identifies identical input, required output and display mode.
 # Validate output pixels, fences and delivery rate separately.
+# Read policy bounds in Hz alongside the residency snapshots.
+accelerator_limits() {
+    local phase=$1 name p governor low high factor
+    for name in policy0 policy3 policy7 gpu; do
+        if [[ $name == gpu ]]; then
+            p=/sys/class/devfreq/3d00000.qcom,kgsl-3d0
+            factor=1
+        else
+            p=/sys/devices/system/cpu/cpufreq/$name
+            factor=1000
+        fi
+        local prefix=
+        if [[ $name != gpu ]]; then prefix=scaling_; fi
+        governor=$(<"$p/${prefix}governor") || return
+        low=$(<"$p/${prefix}min_freq") || return
+        high=$(<"$p/${prefix}max_freq") || return
+        [[ $governor =~ ^[A-Za-z0-9_-]+$ && $low =~ ^[0-9]{1,10}$ &&
+           $high =~ ^[1-9][0-9]{0,9}$ ]] || return 65
+        (( 10#$low <= 10#$high )) || return 65
+        printf 'LIMIT %s %s %s %d %d\n' "$phase" "$name" "$governor" \
+            "$((10#$low * factor))" "$((10#$high * factor))"
+    done
+}
+
 accelerator_counters() {
     local phase=$1 name p freq ticks extra
     for name in policy0 policy3 policy7; do
@@ -36,6 +60,7 @@ sample_accelerator_budget() (
     light=/sys/class/backlight/uke-backlight/actual_brightness
     temp=/sys/class/power_supply/qcom-battmgr-bat/temp
     printf 'WINDOW %s %s %s %s %s\n' "$label" "${boot%% *}" "$(uname -r)" "$(getconf CLK_TCK)" "$seconds"
+    accelerator_limits START || exit
     accelerator_counters START || exit
     for ((n=0;n<=seconds;n++)); do
         printf 'CONDITION %s %s\n' "$(<"$light")" "$(<"$temp")"
@@ -43,6 +68,7 @@ sample_accelerator_budget() (
         if (( n<seconds )); then sleep 1 || exit; fi
     done
     accelerator_counters STOP || exit
+    accelerator_limits STOP || exit
     echo END
 )
 
