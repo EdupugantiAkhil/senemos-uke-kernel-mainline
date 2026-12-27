@@ -31,26 +31,42 @@ extern "C" int __wrap_open(const char *name, int flags, ...)
 
 extern "C" int __wrap_ioctl(int fd, unsigned long cmd, ...)
 {
-	assert(device >= 0 && fd == device && cmd == UKE_EVA_ESTIMATE_MOTION);
+	assert(device >= 0 && fd == device);
 	device = -1;
 	va_list ap;
 	va_start(ap, cmd);
 	auto *r = va_arg(ap, uke_eva_motion *);
 	va_end(ap);
 	assert(!r->reserved && !r->reserved2 && !r->flags);
-	assert(r->width == 640 && r->height == 480 && r->frame_bytes == 460800);
-	for (int i = 0; i < 2; i++) {
-		auto p = reinterpret_cast<const unsigned char *>(uintptr_t(r->frame[i]));
-		for (unsigned j = 0; j < r->frame_bytes; j++)
-			assert(p[j] == (i ? 0x42 : 0x41));
+	const bool direct = !std::strcmp(mode, "direct") || !std::strcmp(mode, "retained");
+	if (direct) {
+#ifdef UKE_EVA_ESTIMATE_MOTION_DMABUF
+		assert(cmd == UKE_EVA_ESTIMATE_MOTION_DMABUF);
+		assert(r->width == 3840 && r->height == 2160 && r->frame_bytes == 12533760);
+		assert(r->frame[0] == 3 && r->frame[1] == 4);
+		if (!std::strcmp(mode, "retained")) {
+			errno = EOWNERDEAD;
+			return -1;
+		}
+#else
+		assert(false);
+#endif
+	} else {
+		assert(cmd == UKE_EVA_ESTIMATE_MOTION);
+		assert(r->width == 640 && r->height == 480 && r->frame_bytes == 460800);
+		for (int i = 0; i < 2; i++) {
+			auto p = reinterpret_cast<const unsigned char *>(uintptr_t(r->frame[i]));
+			for (unsigned j = 0; j < r->frame_bytes; j++)
+				assert(p[j] == (i ? 0x42 : 0x41));
+		}
 	}
 	if (!std::strcmp(mode, "failure")) {
 		errno = EIO;
 		return -1;
 	}
 	r->flags = std::strcmp(mode, "invalid") ? 1 : 0;
-	r->domain_width = std::strcmp(mode, "domain") ? 320 : 0;
-	r->domain_height = 240;
+	r->domain_width = !std::strcmp(mode, "domain") ? 0 : r->width / 2;
+	r->domain_height = r->height / 2;
 	double h[9] = {1, 0, -8, 0, 1, -4, 0, 0, 1};
 	if (!std::strcmp(mode, "nan"))
 		h[3] = std::numeric_limits<double>::quiet_NaN();

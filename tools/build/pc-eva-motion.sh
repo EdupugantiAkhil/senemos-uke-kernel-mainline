@@ -23,6 +23,20 @@ sed -n '/^struct sm7675_eva_dme_stats {/,/^};/p
 sed -n '/^static void sm7675_eva_read_dme_stats(/,/^}/p
         /^static void sm7675_eva_copy_plane(/,/^static int sm7675_eva_test_dme(/{ /^static int sm7675_eva_test_dme(/!p; }
         /^static int sm7675_eva_check_motion(/,/^static int sm7675_eva_motion_open(/{ /^static int sm7675_eva_motion_open(/!p; }' "$src" >motion.inc
+if grep -q '^#define UKE_EVA_ESTIMATE_MOTION_DMABUF' linux/uke-eva.h; then
+    sed -n '/^struct uke_eva_dme_dma_region {/,/^};/p
+            /^struct uke_eva_dme_dma_image {/,/^};/p
+            /^struct uke_eva_dme_dma_pair {/,/^};/p' "$media/uke-eva-dma.h" >pair.inc
+    sed -n '/^static struct uke_eva_dme_buffer$/,/^}/p
+            /^static int eva_dma_source_extent(/,/^}/p
+            /^static void eva_dma_drop_import(/,/^}/p
+            /^static int eva_dma_import_source(/,/^}/p
+            /^int uke_eva_dma_import_pair(/,/^}/p
+            /^static void eva_dma_free_dme_pair(/,/^}/p
+            /^int uke_eva_dma_prepare_dme_pair(/,/^}/p
+            /^int uke_eva_dma_dme_pair_frame(/,/^}/p' "$media/uke-eva-dma.c" >imports.inc
+    sed -n '/^static int sm7675_eva_start(/,/^}/p' "$src" >start.inc
+fi
 for cc in gcc clang; do
     "$cc" -std=gnu11 -O2 -Wall -Werror -UNDEBUG -I. -I"$media" \
         -fsanitize=address,undefined -fno-sanitize-recover=all -c "$here/pc-eva-motion.c" -o test.o
@@ -62,4 +76,14 @@ for cxx in g++ clang++; do
         client_failure 1 "$mode" pair 640 480
     done
     echo "$cxx EVA client: frame order, raw and pixel transforms and 13 rejection cases passed"
+    if grep -q '^#define UKE_EVA_ESTIMATE_MOTION_DMABUF' linux/uke-eva.h; then
+        EVA_CASE=direct ./client 3840 2160 --dmabuf 3 4 --pixels 3<one 4<two </dev/null >out
+        test "$(cat out)" = 'pixels=3840x2160 flags=00000001 1 0 -16 0 1 -8 0 0 1'
+        client_failure 3 retained /dev/null 3840 2160 --dmabuf 3 4 3<one 4<two
+        grep -Fq 'Quarantine' err
+        client_failure 2 no-open /dev/null 3840 2160 --dmabuf 3 3 3<one
+        client_failure 2 no-open /dev/null 3840 2160 --dmabuf 3 4 3<one 4<&-
+        client_failure 2 no-open /dev/null 3840 2160 --dmabuf -1 4 4<two
+        echo "$cxx EVA client: padded UHD DMA-BUF, descriptor and quarantine checks passed"
+    fi
 done
