@@ -39,6 +39,10 @@ impl Plane {
 
 #[derive(Debug, PartialEq)]
 pub struct RawPath {
+    // Width in pixels when the SFE write master packs the data, otherwise
+    // the number of 128-bit words. CRE always consumes the MIPI byte count.
+    pub wm_width: u16,
+    pub wm_packer: u8,
     pub sfe_words: u16,
     pub frame_increment: u32,
     pub read_width_bytes: u16,
@@ -49,8 +53,8 @@ pub struct RawPath {
     pub write_addr: (u32, u8),
 }
 
-// Unpacked plain16_10/12 or plain32_20 output. Refuse RAW14 here:
-// SFE's line count in the donor differs from the MIPI payload length.
+// Already packed RDI data. The plain RAW14 word count in the donor
+// disagrees with the MIPI payload length, so this route refuses it.
 pub fn plan(
     engine: u8,
     width: u16,
@@ -60,10 +64,40 @@ pub fn plan(
     read: Plane,
     write: Plane,
 ) -> Option<RawPath> {
-    let (group, unpack, pack, output_bytes) = match bits {
-        10 => (4, 0xd, 0x5, 2),
-        12 => (2, 0xe, 0x6, 2),
-        20 => (2, 0x13, 0x10, 4),
+    line(engine, width, height, bits, false, [sfe, read, write])
+}
+
+// Full CSID860 uses the 880 RDI descriptors. Only RDI0..2 advertise
+// RDI_UNPACK_MSB. The caller must confirm that this is the full CSID
+// and that it negotiated unpacked MSB output, never a lite or bypass path.
+// cam_ife_csid_hw_ver2_need_unpack_mipi -> cam_sfe_bus_config_rdi_wm.
+pub fn plan_csid860_msb(
+    engine: u8,
+    rdi: u8,
+    width: u16,
+    height: u16,
+    bits: u8,
+    planes: [Plane; 3],
+) -> Option<RawPath> {
+    if rdi > 2 || !matches!(bits, 10 | 12 | 14) {
+        return None;
+    }
+    line(engine, width, height, bits, true, planes)
+}
+
+fn line(
+    engine: u8,
+    width: u16,
+    height: u16,
+    bits: u8,
+    msb: bool,
+    [sfe, read, write]: [Plane; 3],
+) -> Option<RawPath> {
+    let (group, packer, unpack, pack, output_bytes) = match bits {
+        10 => (4, 0xc, 0xd, 0x5, 2),
+        12 => (2, 0xd, 0xe, 0x6, 2),
+        14 if msb => (4, 0xe, 0xf, 0x7, 2),
+        20 if !msb => (2, 0, 0x13, 0x10, 4),
         _ => return None,
     };
     if engine > 1
@@ -77,7 +111,17 @@ pub fn plan(
     }
     let bytes = u32::from(width) * u32::from(bits) / 8;
     let words = bytes.div_ceil(16);
-    let end = sfe.end(words * 16, height, 1 << 32)?;
+    let wm_width = if msb {
+        width.checked_next_multiple_of(8)?
+    } else {
+        words.try_into().ok()?
+    };
+    let written = if msb {
+        u32::from(wm_width) * u32::from(bits) / 8
+    } else {
+        bytes
+    };
+    let end = sfe.end(written.next_multiple_of(16), height, 1 << 32)?;
     let inc = end - sfe.iova;
     // Expanded mode stores the frame increment in 256-byte units.
     if inc % 256 != 0 {
@@ -90,7 +134,9 @@ pub fn plan(
         return None;
     }
     Some(RawPath {
-        sfe_words: words.try_into().ok()?,
+        wm_width,
+        wm_packer: if msb { packer } else { 0 },
+        sfe_words: written.div_ceil(16).try_into().ok()?,
         frame_increment: (inc >> 8).try_into().ok()?,
         read_width_bytes: bytes.try_into().ok()?,
         write_width_pixels: width,
@@ -99,6 +145,52 @@ pub fn plan(
         read_addr: read.split(),
         write_addr: write.split(),
     })
+}
+
+#[test]
+fn full_csid_msb_packing() {
+    let src = Plane {
+        object: 1,
+        iova: 0x10_0000,
+        bytes: 1 << 26,
+        stride: 8192,
+    };
+    let dst = Plane {
+        object: 2,
+        iova: 0x1000_0000,
+        stride: 8704,
+        ..src
+    };
+    let planes = [src, src, dst];
+    for engine in 0..2 {
+        for rdi in 0..3 {
+            for (bits, packer, unpack, pack) in [(10, 12, 13, 5), (12, 13, 14, 6), (14, 14, 15, 7)]
+            {
+                for width in [64, 68, 2104, 3272, 3280, 4208] {
+                    let p = plan_csid860_msb(engine, rdi, width, 16, bits, planes).unwrap();
+                    assert_eq!(p.wm_width, (width + 7) & !7);
+                    assert_eq!((p.wm_packer, p.unpack, p.pack), (packer, unpack, pack));
+                    assert_eq!(p.read_width_bytes, width / 4 * u16::from(bits) / 2);
+                    assert_eq!(p.write_width_pixels, width);
+                }
+            }
+        }
+    }
+    for (engine, rdi, width, bits) in [
+        (2, 0, 64, 14),
+        (0, 3, 64, 14),
+        (0, 4, 64, 10),
+        (0, 0, 66, 14),
+        (0, 0, 64, 20),
+        (0, 1, 65532, 10),
+    ] {
+        assert!(plan_csid860_msb(engine, rdi, width, 16, bits, planes).is_none());
+    }
+    // 36 RAW14 pixels fit 64 bytes, but the 40-pixel write spans 70.
+    let short = Plane { stride: 64, ..src };
+    assert!(plan_csid860_msb(0, 0, 36, 16, 14, [short, short, dst]).is_none());
+    let padded = plan_csid860_msb(0, 0, 36, 16, 14, planes).unwrap();
+    assert_eq!((padded.sfe_words, padded.read_width_bytes), (5, 63));
 }
 
 #[test]
