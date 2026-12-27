@@ -26,6 +26,9 @@ installable releases.
   PC build environment. It boots a local image in an isolated ARM64 VM and
   loads selected modules and their dependencies. It checks module loading
   only.
+* `check-vm.sh DEVELOPMENT_OUTPUT --usb-profiles` selects MTP, PTP and ADB
+  on fresh FunctionFS mounts, verifies ACM, checks invalid profile and
+  access errors and repeats selection across last close without a cable.
 * `check-device.sh RELEASE BOOT TEST` is a manual, single-boot lab check.
   Run from standard input as root on a previously identified, accepted tablet.
   Supply its exact running release and the first twelve hex digits of the
