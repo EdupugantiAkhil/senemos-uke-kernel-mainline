@@ -5,9 +5,11 @@ umask 077
 here=$(cd "$(dirname "$0")" && pwd)
 appnodes=0
 general=0
+profiles=0
 case ${2:-} in
     --appnodes) appnodes=1 ;;
     --general) general=1 ;;
+    --usb-profiles) profiles=1 ;;
     "") ;;
     *) exit 2 ;;
 esac
@@ -102,6 +104,11 @@ if ((appnodes)); then
            -drive if=none,media=cdrom,id=cd,format=raw,file=cd.raw,readonly=on
            -device usb-storage,drive=cd -qmp stdio)
 fi
+if ((profiles)); then
+    need_module usb_f_acm
+    need_module usb_f_fs
+    cp "$here/vm-usb-profiles.c" .
+fi
 wc -l modules.inc
 cat > init.c <<'C'
 #define _GNU_SOURCE
@@ -120,6 +127,8 @@ static const char *const modules[] = {
 #include "vm-appnodes.c"
 #elif GENERAL
 #include "vm-general.c"
+#elif PROFILES
+#include "vm-usb-profiles.c"
 #endif
 
 int main(void)
@@ -148,6 +157,9 @@ int main(void)
 #elif GENERAL
     if (general())
         goto fail;
+#elif PROFILES
+    if (usb_profiles())
+        goto fail;
 #endif
     puts("PASS ARM64 kernel and selected signed driver modules");
     goto shutdown;
@@ -160,7 +172,7 @@ shutdown:
 }
 C
 clang --target=aarch64-redhat-linux --sysroot="$SENEMOS_ARM64_ROOT" -fuse-ld=lld \
-    -static -Wall -Wextra -Werror -O2 -DAPPNODES="$appnodes" -DGENERAL="$general" init.c -o root/sbin/init
+    -static -Wall -Wextra -Werror -O2 -DAPPNODES="$appnodes" -DGENERAL="$general" -DPROFILES="$profiles" init.c -o root/sbin/init
 truncate -s 224M system.raw
 sfdisk -q --sector-size 4096 system.raw <<'GPT'
 label: gpt
@@ -210,6 +222,9 @@ fi
 if ((general)); then
     grep -aF "PASS " serial.log || :
     grep -aqF "PASS CAKE root qdisc" serial.log || { tail -45 serial.log; exit 1; }
+fi
+if ((profiles)); then
+    grep -aF "PASS USB profiles" serial.log || { tail -40 serial.log; exit 1; }
 fi
 grep -aF "Loaded /" serial.log
 test "$(grep -acF "Loaded /" serial.log)" = "$(wc -l <modules.inc)"
