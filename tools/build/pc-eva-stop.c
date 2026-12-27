@@ -25,6 +25,8 @@ struct uke_eva_dma { bool firmware_visible; };
 #include "power.inc"
 struct uke_eva_vpu5 {
 	u8 *regs;
+	struct device *hw_core;
+	int watchdog;
 	struct reset_control *xo;
 	struct uke_eva_pas *pas;
 	struct uke_eva_dma *queues;
@@ -48,6 +50,48 @@ static u8 mmio[1 << 20];
 static unsigned int releases, metadata, settled, domain_puts, checked, reads;
 static int failure;
 static bool leased, published, core_off, busy_noc, hw_control;
+#ifdef EVA_CORE_LPI_CONTROL
+static bool domain_hw, no_collapse, refuse_handoff, refuse_takeback, lpi_timeout, smmu;
+static unsigned int bridges, accepts;
+#define atomic_read(v) (*(v))
+#define qcom_uke_eva_faulted() smmu
+
+static bool dev_pm_genpd_get_hwmode(struct device *dev)
+{
+	assert(dev == &core);
+	return domain_hw;
+}
+
+static int dev_pm_genpd_set_hwmode(struct device *dev, bool hw)
+{
+	assert(leased && dev == &core && domain_hw != hw && !releases);
+	if (hw && refuse_handoff)
+		return -EOPNOTSUPP;
+	hw_control = hw;
+	if (!hw && refuse_takeback)
+		return -ETIMEDOUT;
+	domain_hw = hw;
+	core_off = hw && !no_collapse;
+	return 0;
+}
+
+static void write_mock(u32 value, u8 *addr)
+{
+	assert(leased && !releases);
+	if (addr == mmio + EVA_CORE_LPI_CONTROL) {
+		assert(!core_off && domain_hw && hw_control && value == !*addr);
+		if (!value && !lpi_timeout)
+			accepts++;
+	}
+	if (addr == mmio + EVA_CORE_BRIDGE_RESET) {
+		const u32 order[] = { 3, 2, 0 };
+		assert(!core_off && hw_control && accepts && !mmio[EVA_CORE_LPI_CONTROL]);
+		assert(bridges < ARRAY_SIZE(order) && value == order[bridges]);
+		bridges++;
+	}
+	*addr = value;
+}
+#endif
 
 static int inject(int event)
 {
@@ -131,6 +175,7 @@ static int reset_control_deassert(struct reset_control *r)
 static int pm_runtime_put_sync_suspend(struct device *d)
 {
 	if (d == &core) {
+		assert(!e.link.hw_core && !hw_control);
 		late_read();
 		core_off = true;
 		return inject(CORE_PUT);
@@ -152,7 +197,12 @@ static u32 readl(const u8 *addr)
 	assert(leased);
 	switch (addr - mmio) {
 	case EVA_CC_CORE_GDSC:
-		return core_off ? 0 : EVA_CC_GDSC_ON | (hw_control ? EVA_CC_GDSC_HW_CTRL : 0);
+		return (core_off ? 0 : EVA_CC_GDSC_ON) | (hw_control ? EVA_CC_GDSC_HW_CTRL : 0);
+#ifdef EVA_CORE_LPI_CONTROL
+	case EVA_CORE_LPI_STATUS:
+		assert(mmio[EVA_CORE_LPI_CONTROL] && !core_off);
+		return lpi_timeout ? 0 : EVA_CORE_LPI_ACCEPT;
+#endif
 	case EVA_SS_IDLE_STATUS:
 		assert(!core_off);
 		checked++;
@@ -176,8 +226,13 @@ static void usleep_range(unsigned min, unsigned max)
 }
 
 #define eva_vpu5_engine_running(base) true
+#ifdef EVA_CORE_LPI_CONTROL
+#define writel(v, p) write_mock(v, p)
+#else
 #define writel(v, p) (*(p) = (v))
-#define readl_poll_timeout(a, v, cond, lo, hi) ((v) = readl(a), inject(AON) || !(cond) ? -ETIMEDOUT : 0)
+#endif
+#define readl_poll_timeout(a, v, cond, lo, hi) ((v) = readl(a), \
+	(((u8 *)(a) == mmio + EVA_AON_WRAPPER_SPARE && inject(AON)) || !(cond)) ? -ETIMEDOUT : 0)
 #define clk_bulk_disable_unprepare(n, c) ((void)0)
 #define clk_disable_unprepare(c) ((void)0)
 #define icc_set_bw(path, avg, peak) inject((path)->id)
@@ -188,6 +243,10 @@ static void init(int fault, bool sent)
 	failure = fault;
 	published = sent;
 	leased = core_off = busy_noc = hw_control = false;
+#ifdef EVA_CORE_LPI_CONTROL
+	domain_hw = no_collapse = refuse_handoff = refuse_takeback = lpi_timeout = smmu = false;
+	bridges = accepts = 0;
+#endif
 	releases = metadata = settled = domain_puts = checked = reads = 0;
 	memset(mmio, 0, sizeof(mmio));
 	e = (struct sm7675_eva_native) {
@@ -205,8 +264,55 @@ static void init(int fault, bool sent)
 	};
 }
 
+#ifdef EVA_CORE_LPI_CONTROL
+static void test_handoff(void)
+{
+	for (int i = 0; i < 2; i++) {
+		init(OK, true);
+		assert(!eva_vpu5_handoff_core(&e.link, &core));
+		assert(!leased && domain_hw && core_off);
+		assert(eva_vpu5_handoff_core(&e.link, &core) == -EBUSY);
+		core_off = !i;
+		assert(!sm7675_eva_stop(&e));
+		assert(!e.link.hw_core && !domain_hw && !leased && !hw_control);
+		assert(bridges == i * 3 && accepts == i && releases == 1 && checked == 1 + i);
+	}
+	init(OK, true);
+	refuse_handoff = true;
+	assert(eva_vpu5_handoff_core(&e.link, &core) == -EOPNOTSUPP && !leased);
+	assert(!e.link.hw_core && !sm7675_eva_stop(&e));
+	init(XO, true);
+	assert(eva_vpu5_handoff_core(&e.link, &core) == -EIO && !leased && !domain_hw);
+	smmu = true;
+	assert(eva_vpu5_handoff_core(&e.link, &core) == -EIO && !domain_hw);
+	smmu = false;
+	no_collapse = true;
+	assert(eva_vpu5_handoff_core(&e.link, &core) == -ETIMEDOUT);
+	assert(!leased && e.link.hw_core && domain_hw && !core_off);
+	lpi_timeout = true;
+	assert(sm7675_eva_stop(&e) == -ETIMEDOUT);
+	assert(!mmio[EVA_CORE_LPI_CONTROL] && !bridges && !leased && !releases && domain_hw);
+	lpi_timeout = false;
+	refuse_takeback = true;
+	assert(sm7675_eva_stop(&e) == -ETIMEDOUT);
+	assert(!leased && !releases && !hw_control && domain_hw && bridges == 3);
+	refuse_takeback = false;
+	assert(!sm7675_eva_stop(&e) && !domain_hw && bridges == 3 && releases == 1);
+	init(OK, true);
+	assert(!eva_vpu5_handoff_core(&e.link, &core));
+	busy_noc = true;
+	assert(sm7675_eva_stop(&e) == -EBUSY && !releases && !checked && core_off);
+	busy_noc = false;
+	assert(!sm7675_eva_stop(&e) && !e.link.hw_core);
+	puts("EVA genpd handoff, collapsed and powered stop, NoC and takeback failures passed");
+}
+#endif
+
 int main(void)
 {
+#ifdef EVA_CORE_LPI_CONTROL
+	test_handoff();
+#endif
 	for (int i = OK; i <= ENGINE_PUT; i++) {
 		init(i, true);
 		int ret = sm7675_eva_stop(&e);

@@ -362,6 +362,8 @@ static void sm7675_eva_finish(struct sm7675_eva_native *eva)
 }
 
 #define uke_eva_pas_stage_image(...) 0
+/* Sysfs commands must never import an application buffer. */
+#define uke_eva_dma_import_pair(...) (assert(0), -EINVAL)
 #ifdef TEST_EVA_LOCAL
 #define uke_eva_dma_prepare(d, dev, pool, local) allocate_ipc(local)
 #else

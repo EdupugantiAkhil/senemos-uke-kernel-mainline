@@ -116,10 +116,26 @@ for mode in init session pair video; do
     done
     fixture "$mode" 1 >"$mode.drain"
     gawk -v drain=1 -v mode="$mode" -f "$checker" "$mode.drain"
+    awk '{print} $5=="uke_eva_dma_publish" || $5=="uke_eva_vpu5_check_dma_idle" {
+        print $1,$2,$3,$4,"dev_pm_genpd_set_hwmode"
+    }' "$mode.drain" >hw
+    check=(gawk -v handoff=1 -v drain=1 -v mode="$mode" -f "$checker")
+    "${check[@]}" hw
+    for change in '0,/dev_pm_genpd_set_hwmode/{/dev_pm_genpd_set_hwmode/d;}' \
+                  '/uke_eva_vpu5_check_dma_idle/,$ { /dev_pm_genpd_set_hwmode/d; }' \
+                  '/dev_pm_genpd_set_hwmode/p' \
+                  '/uke_eva_pas_suspend/a bash-982 [007] ...1. 120.000001: dev_pm_genpd_set_hwmode'; do
+        sed "$change" hw >invalid.mock
+        rc=0
+        "${check[@]}" invalid.mock >result 2>&1 || rc=$?
+        test "$rc" = 65
+    done
     rc=0
     gawk -v drain=1 -v mode="$mode" -f "$checker" "$mode.mock" >result 2>&1 || rc=$?
     test "$rc" = 65
 done
+
+echo 'PASS hardware handoff and takeback order, 16 malformed traces rejected'
 
 # Remove each required call in turn. A single ready sample is sufficient.
 sed '0,/eva_vpu5_idle_state/{/eva_vpu5_idle_state/d;}' pair.drain >single

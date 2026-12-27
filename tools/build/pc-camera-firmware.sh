@@ -146,7 +146,8 @@ if grep -q "^static int eva_ipc_start(" "$media/sm7675-eva-platform.c"; then
     sed -n '/^static int eva_ipc_claim(/,/^}/p
             /^static int eva_ipc_start(.*)$/,/^}/p
             /^static int eva_ipc_ack(.*)$/,/^}/p' "$media/sm7675-eva-platform.c" >eva-owner.h
-    sed -n '/^static int sm7675_eva_start([^;]*$/,/^}/p
+    sed -n '/^struct sm7675_eva_input {/,/^};/p
+            /^static int sm7675_eva_start([^;]*$/,/^}/p
             /^static ssize_t selftest_store(/,/^}/p' "$media/sm7675-eva-platform.c" >eva-session.h
     owner_flags=(-DTEST_EVA_OWNER)
     if grep -Fq 'qcom_uke_eva_faulted()' "$media/sm7675-eva-platform.c"; then

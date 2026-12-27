@@ -137,6 +137,25 @@ Verify these symbols are traceable on the pinned build first. Function
 entry shows call order only. Check the write result and post-run status
 separately to establish that the calls succeeded.
 
+For kernels that delegate MVS1 power control, include the built-in
+`dev_pm_genpd_set_hwmode` function for the issuing task and use both
+`-v drain=1` and `-v handoff=1`. The reader expects one transition after
+queue publication and another during the DMA idle check. Verify the
+controller and execution domains are both off after each successful stop.
+
+## EVA optical flow sizing
+
+Build `tests/media/eva-of-layout.rs` with `rustc --edition=2021` on the
+PC. Pass the image width and height as decimal arguments. The result
+separates the per-resolution OFExt persist2 requirement from the larger
+session reservation. Add `--nv12` for the 13 requirements of the linear
+NV12 half-scale profile without optional buffer 44. The IDs describe
+memory requirements only. They do not identify firmware descriptor
+positions or total memory usage. The command accepts widths
+128 through 1920 in steps of four and heights 128 through 1440 in steps
+of eight. It issues no hardware commands. Use `rustc --edition=2021 --test`
+on the same source to check layout, bounds and alignment.
+
 ## EVA application input
 
 For a prepared tree with `linux/uke-eva.h`, run
@@ -155,6 +174,25 @@ the direction supplied by firmware. For a point (x, y), multiply the
 row-major matrix by (x, y, 1) and divide the first two components by the
 third. Discard the entire output on error. Hardware accuracy,
 reopening, throughput and power require separate device tests.
+
+### Direct DMA-BUF input
+
+With the matching DMA-BUF ioctl and headers, a producer can pass two
+completed, separately exported images to the client as inherited file
+descriptors, for example `eva-motion 3840 2160 --dmabuf 3 4 --pixels`.
+Each file must refer to a static, readable linear NV12 DMA-BUF starting
+at byte zero. Use stride equal to width, luma rows rounded up to 32,
+then chroma rows rounded up to 16. At 3840×2160 this takes 12,533,760
+bytes per image. The driver checks the mapped extent and uses the
+device's own DMA addresses.
+
+This is a synchronous, explicit handoff. Dequeue both frames, check
+producer completion and finish all CPU writes first. Hold both buffers
+out of all writer queues for the entire request. No implicit release
+fence is installed. On `EAGAIN`, reacquire ownership before submitting
+again. On `EOWNERDEAD` (client exit 3) or loss of the client before
+confirmed completion, quarantine both buffers until device recovery.
+Applications using the ioctl directly must enforce the same lifetime.
 
 ## External module headers
 
