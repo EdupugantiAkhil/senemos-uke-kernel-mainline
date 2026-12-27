@@ -149,7 +149,11 @@ Use packed rows with no padding at 640×480, 1280×720, 1920×1080 or 3840×2160
 
 The privileged `/dev/uke-eva` interface returns a single global motion
 matrix in the reported transform domain. Each request includes session
-startup and shutdown. Discard the entire output on error. Hardware accuracy,
+startup and shutdown. Use `eva-motion 640 480 --pixels < pair.nv12` to
+express that transform in input pixel coordinates. The client preserves
+the direction supplied by firmware. For a point (x, y), multiply the
+row-major matrix by (x, y, 1) and divide the first two components by the
+third. Discard the entire output on error. Hardware accuracy,
 reopening, throughput and power require separate device tests.
 
 ## External module headers

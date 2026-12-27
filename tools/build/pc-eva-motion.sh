@@ -47,6 +47,13 @@ for cxx in g++ clang++; do
         -Wl,--wrap=ioctl -Wl,--wrap=open -o client
     EVA_CASE=success ./client 640 480 <pair >out
     test "$(cat out)" = 'domain=320x240 flags=00000001 1 0 -8 0 1 -4 0 0 1'
+    EVA_CASE=success ./client 640 480 --pixels <pair >out
+    test "$(cat out)" = 'pixels=640x480 flags=00000001 1 0 -16 0 1 -8 0 0 1'
+    EVA_CASE=perspective ./client 640 480 --pixels <pair >out
+    test "$(cat out)" = 'pixels=640x480 flags=00000001 0.921875 0.5 63 -0.05859375 1 -26.75 0.000244140625 0 1.078125'
+    client_failure 2 no-open pair 640 480 --unknown
+    client_failure 1 crossing pair 640 480 --pixels
+    client_failure 1 overflow pair 640 480 --pixels
     client_failure 2 no-open pair 640x 480
     client_failure 2 no-open pair 640 720
     client_failure 2 no-open one 640 480
@@ -54,5 +61,5 @@ for cxx in g++ clang++; do
     for mode in denied failure invalid domain nan divisor; do
         client_failure 1 "$mode" pair 640 480
     done
-    echo "$cxx EVA client: frame order, matrix and 10 rejection cases passed"
+    echo "$cxx EVA client: frame order, raw and pixel transforms and 13 rejection cases passed"
 done
