@@ -22,6 +22,10 @@ function integer(word,prefix) {
 function intersects(start,end,base,len) {
     return start<base+len && end>base
 }
+function expect_call(name,slots) {
+    call[++required]=name
+    before[required]=slots
+}
 BEGIN {
     # Reverse order of eva_fw_mappings, followed by IPCC and CDSP.
     fixed[1]=0xffa00000; fixed[2]=0xff80f000
@@ -37,6 +41,29 @@ BEGIN {
     else if (mode=="pair" || mode=="video")
         count=split("5 6 7 8 9 10 11 12 3 4 2 1",order)
     else reject("mode")
+    if (drain!="" && drain!="1") reject("drain option")
+    if (drain) {
+        if (mode!="init") {
+            exchange="eva_vpu5_session_exchange"
+            expect_call("uke_eva_vpu5_open_session",1)
+            expect_call(exchange,2)
+            expect_call(exchange,2)
+            if (mode!="session") {
+                expect_call("uke_eva_vpu5_start_dme",count)
+                expect_call(exchange,count)
+                expect_call("uke_eva_vpu5_submit_dme",count)
+                expect_call("uke_eva_vpu5_submit_dme",count)
+                expect_call("uke_eva_vpu5_stop_dme",count)
+                expect_call(exchange,count) # FLUSH
+                expect_call(exchange,count) # STOP
+            }
+            expect_call("uke_eva_vpu5_close_session",count)
+            expect_call(exchange,count) # RELEASE_ARP
+            expect_call(exchange,count) # END
+            expect_call("eva_vpu5_idle_state",count)
+        }
+        expect_call("uke_eva_pas_suspend",count)
+    }
 }
 $1=="scope" {
     if (state || NF!=2) reject("task")
@@ -74,9 +101,17 @@ state!=2 || /^#/ || !NF { next }
     irq=substr($3,3,1)
     if (irq!="." && !(irq=="s" && $5=="unmap:")) reject("interrupt context")
 }
+drain && phase==1 && $5~/^(uke_eva_|eva_vpu5_)/ && $5!=fn[2] {
+    # A ready firmware needs one sample, a busy peer may need several.
+    if ($5=="eva_vpu5_idle_state" && current && call[current]==$5) next
+    if (++current>required || $5!=call[current] || allocated!=before[current])
+        reject("session order")
+    next
+}
 $5~/^uke_eva_/ {
     if (++phase>8 || $5!=fn[phase]) reject("function order")
     if (phase==1 && allocated!=1) reject("publication")
+    if (phase==2 && drain && current!=required) reject("missing drain")
     if (phase==2 && allocated!=count) reject("allocation count at PAS stop")
     if (phase==8 && (released!=count || unmapped!=count || pending || other!=6))
         reject("supplier shutdown before retirement")
