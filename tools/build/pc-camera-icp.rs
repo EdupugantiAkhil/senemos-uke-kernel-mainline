@@ -9,6 +9,8 @@
 
 #[path = "pc-camera-raw.rs"]
 pub mod raw;
+#[path = "pc-camera-frames.rs"]
+pub mod frames;
 
 use core::num::{NonZeroU32, NonZeroU64};
 
