@@ -40,6 +40,9 @@
 #include <sys/syscall.h>
 #include <sys/utsname.h>
 #include <unistd.h>
+#ifdef TEST_VIRT_MOBILE
+#include <sound/asound.h>
+#endif
 
 /* Signed modules are loaded in dependency order. */
 static const char *const modules[] = {
@@ -1015,6 +1018,79 @@ static void flash_sleep(void)
 	puts("PASS F2FS suspend, truncate and read-only remount");
 }
 
+#ifdef TEST_MOBILE_POLICY
+int uke_mobile_test(void);
+#endif
+
+#ifdef TEST_VIRT_MOBILE
+#define POLICY_FILE "/sys/kernel/uke_mobile/policy"
+#define COUNT_FILE "/sys/kernel/uke_mobile/statistics"
+#define ENABLE_FILE "/sys/kernel/uke_mobile/enabled"
+
+static void flag(int fd, int expect)
+{
+	char fields[256] = {};
+	struct pollfd desc = { .fd = fd, .events = POLLPRI };
+
+	if (expect >= 0)
+		CHECK(poll(&desc, 1, 2000) == 1 && (desc.revents & POLLPRI));
+	CHECK(pread(fd, fields, sizeof(fields) - 1, 0) > 0);
+	CHECK(strstr(fields, expect == 1 ? "protected=1 " : "protected=0 "));
+	CHECK(strstr(fields, "doze=0 deep=0 "));
+}
+
+/* These are real ALSA, PM and sysfs calls in a virtual machine. No
+ * simulated touch, lid switch, or panel state is passed to the kernel.
+ */
+static void policy_audio(void)
+{
+	struct snd_pcm_hw_params hw = { .rmask = ~0U };
+	int capture, fd = open(POLICY_FILE, O_RDONLY);
+
+	CHECK(fd >= 0);
+	flag(fd, -1);
+	CHECK(!strncmp(read_text(COUNT_FILE), "mode=unknown ", 13));
+	capture = open("/dev/snd/pcmC0D0c", O_RDWR);
+	CHECK(capture >= 0);
+	memset(hw.masks, 0xff, sizeof(hw.masks));
+	for (unsigned i = 0; i < sizeof(hw.intervals) / sizeof(hw.intervals[0]); i++)
+		hw.intervals[i].max = ~0U;
+#define SET_HW(key, value) do { \
+	struct snd_interval *p = &hw.intervals[SNDRV_PCM_HW_PARAM_##key - SNDRV_PCM_HW_PARAM_FIRST_INTERVAL]; \
+	p->min = p->max = (value); p->integer = 1; \
+} while (0)
+	SET_HW(CHANNELS, 2);
+	SET_HW(RATE, 48000);
+	SET_HW(PERIOD_SIZE, 4096);
+	SET_HW(PERIODS, 8);
+#undef SET_HW
+	CHECK(!ioctl(capture, SNDRV_PCM_IOCTL_HW_PARAMS, &hw));
+	CHECK(!ioctl(capture, SNDRV_PCM_IOCTL_PREPARE));
+	CHECK(!ioctl(capture, SNDRV_PCM_IOCTL_START));
+	flag(fd, 1);
+	put(ENABLE_FILE, "0");
+	flag(fd, 0);
+	put(ENABLE_FILE, "1");
+	flag(fd, 1);
+	CHECK(!ioctl(capture, SNDRV_PCM_IOCTL_DROP));
+	flag(fd, 0);
+	close(capture);
+	close(fd);
+	CHECK(strstr(read_text(COUNT_FILE), "unbalanced=0\n"));
+	puts("PASS mobile virtual kernel ALSA guard, sysfs notifications and live rollback");
+}
+
+static void policy_counts(void)
+{
+	char *c = read_text(COUNT_FILE);
+	CHECK(strstr(c, "attempts=3 aborts=1 short=0 "));
+	CHECK(strstr(c, "dark_sleep_ns=0 "));
+	CHECK(strstr(c, "windows=0 unbalanced=0"));
+	CHECK(strstr(c, "deep_ms=0 deep_entries=0"));
+	puts("PASS mobile virtual kernel suspend accounting without a panel");
+}
+#endif
+
 int main(void)
 {
 	struct utsname uts;
@@ -1056,6 +1132,11 @@ int main(void)
 	CHECK(!mkdir("/sys/kernel/config/usb_gadget/test/functions/accessory.test", 0755));
 	CHECK(!rmdir("/sys/kernel/config/usb_gadget/test/functions/accessory.test"));
 	CHECK(!rmdir("/sys/kernel/config/usb_gadget/test"));
+#ifdef TEST_VIRT_MOBILE
+	policy_audio();
+#else
+	CHECK(access("/sys/kernel/uke_mobile", F_OK) < 0 && errno == ENOENT);
+#endif
 	daily_scheduler();
 	dma_usage();
 	heap("/dev/dma_heap/system");
@@ -1070,6 +1151,12 @@ int main(void)
 	CHECK(strstr(read_text("/sys/kernel/wakeup_reasons/sleep_stats"), "attempts=3 "));
 	ptshare_test();
 	huge_test();
+#ifdef TEST_MOBILE_POLICY
+	CHECK(!uke_mobile_test());
+#endif
+#ifdef TEST_VIRT_MOBILE
+	policy_counts();
+#endif
 	puts("PASS mobile");
 	reboot(RB_POWER_OFF);
 	return 1;

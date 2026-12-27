@@ -20,7 +20,7 @@ This repository contains the Uke changes and packaging for Linux. Paths under
 | [kernel/patches/](../kernel/patches/) | Subsystem patches and ordered base and release-delta series |
 | [boot/](../boot/) | Boot image and initramfs sources |
 | [packaging/rpm/kernel/](../packaging/rpm/kernel/) | RPM recipe, signed parent plan and verified inputs |
-| [docs/](./) | [Boot selector](architecture/boot-selector.md), [panel variants](hardware/o82-panel-variants.md) and [EL2 query](development/el2-query-actions.md) |
+| [docs/](./) | [Boot selector](architecture/boot-selector.md), [panel variants](hardware/o82-panel-variants.md), [mobile power](hardware/mobile-power.md) and [EL2 query](development/el2-query-actions.md) |
 | [tools/](../tools/) | Build environment and release tooling |
 | [tests/](../tests/) | Subsystem tests, source contracts and host fixtures |
 

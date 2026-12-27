@@ -8,6 +8,8 @@ umask 077
 image_dir=$(realpath -e "$1")
 source_dir=$(dirname "$(realpath -e "$0")")
 kernel=$(realpath -e "${2:?Linux source}")
+policy_obj=
+if [[ -n ${3:-} ]]; then policy_obj=$(realpath -e "$3"); fi
 workspace=${UKE_WORKSPACE:-$PWD}
 here=$(dirname "$(realpath "$workspace/senemos-derle.sh")")
 source "$here/pc-env"
@@ -19,7 +21,7 @@ for option in CPU_FREQ_TIMES UID_SYS_STATS RT_SOFTIRQ_AWARE_SCHED NET_APF \
     LRU_GEN LRU_GEN_ENABLED SCHED_PROXY_EXEC PM_USERSPACE_AUTOSLEEP \
     ZRAM_ANDROID_IOCTL ZRAM_WRITEBACK DMABUF_HEAPS_SYSTEM_MOBILE ANDROID_WRAPFD \
     GCMA PAGE_PINNER FUSE_BPF ANDROID_USB_CONFIGFS_F_ACC ANDROID_USB_CONFIGFS_UEVENT \
-    F2FS_FS SCHED_PELT_MULTIPLIER PM_QOS_CPU_SYSTEM_WAKEUP PTSHARE HUGETLB_PAGE HUGETLB_PMD_PAGE_TABLE_SHARING MODULE_SIG_FORCE; do
+    QCOM_UKE_MOBILE F2FS_FS SCHED_PELT_MULTIPLIER PM_QOS_CPU_SYSTEM_WAKEUP PTSHARE HUGETLB_PAGE HUGETLB_PMD_PAGE_TABLE_SHARING MODULE_SIG_FORCE; do
     grep -Fxq "CONFIG_$option=y" "$image_dir/config" ||
         { echo "Missing built-in option $option" >&2; exit 1; }
 done
@@ -65,8 +67,24 @@ mkdir -p root/{dev,proc,sys} linux
 cp "$kernel"/include/uapi/linux/{wrapfd,zram_ioctl,dma-heap,net_apf,fuse,bpf,dm-user}.h linux/
 mkdir -p linux/netfilter
 cp "$kernel"/include/uapi/linux/netfilter/xt_IDLETIMER.h linux/netfilter/
+policy=()
+if [[ -n $policy_obj ]]; then
+    export SENEMOS_ARM64_ROOT
+    bash "$source_dir/../power/mobile-policy.sh" "$kernel" "$work/mobile-policy.o"
+    policy=(-DTEST_MOBILE_POLICY "$work/mobile-policy.o" "$policy_obj")
+fi
+dtb="$SENEMOS_VM_FEDORA_DTB"
+if [[ ${UKE_VM_POLICY:-0} == 1 ]]; then
+    need_module snd_aloop
+    fdt="$kernel/scripts/dtc/libfdt"
+    gcc -std=gnu11 -O2 -Wall -Werror -I"$fdt" "$source_dir/policy-virt.c" \
+        "$fdt"/{fdt,fdt_check,fdt_ro,fdt_rw,fdt_wip,fdt_strerror,fdt_sw}.c -o policy-virt
+    ./policy-virt <"$dtb" >virtual-policy.dtb
+    dtb=$work/virtual-policy.dtb
+    policy+=(-DTEST_VIRT_MOBILE)
+fi
 clang --target=aarch64-redhat-linux --sysroot="$SENEMOS_ARM64_ROOT" -fuse-ld=lld \
-    -static -Wall -Wextra -Werror -O2 -I. "$source_dir/mobile.c" -o root/sbin/init
+    -static -Wall -Wextra -Werror -O2 -I. "$source_dir/mobile.c" "${policy[@]}" -o root/sbin/init
 truncate -s 160M backing.raw
 mkfs.f2fs -f -q backing.raw
 truncate -s 224M system.raw
@@ -82,7 +100,7 @@ env TMPDIR="$work" LD_LIBRARY_PATH="$qemu/usr/lib64" timeout -k 3s 75s \
     "$qemu/usr/bin/qemu-system-aarch64" -L "$qemu/usr/share/qemu" \
     -machine virt,dtb-randomness=off -cpu max -smp 2 -m 1024 -nographic \
     -monitor none -nic none -no-reboot -kernel "$image_dir/Image" \
-    -dtb "$SENEMOS_VM_FEDORA_DTB" -append 'bootconfig console=ttyAMA0' \
+    -dtb "$dtb" -append 'bootconfig console=ttyAMA0' \
     -drive if=none,id=qa,format=raw,file=system.raw \
     -device virtio-blk-device,drive=qa,logical_block_size=4096,physical_block_size=4096,serial=UKE-STORAGE-ROOT \
     -drive if=none,id=backing,format=raw,file=backing.raw \

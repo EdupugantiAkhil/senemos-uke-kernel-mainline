@@ -28,6 +28,9 @@ enum uke_power_mode { UKE_BALANCED, UKE_SAVER, UKE_PERFORMANCE };
 static struct uke_memlat state;
 static struct perf_event events[UKE_MEMLAT_CPUS][UKE_MEMLAT_EVENTS];
 static enum uke_power_mode profile;
+#define UKE_M_QUIET (1U << 8)
+static unsigned int mobile_flags;
+static unsigned int uke_mobile_flags(void) { return mobile_flags; }
 static unsigned int online, active, epoch, dispatches, callbacks, reads, polls, queues;
 static unsigned int owner, fail_event, skip_owner, multiplex, rotation, became_idle;
 static unsigned int single, batch;
@@ -298,6 +301,15 @@ int main(void)
 	state.monitors = 2;
 	sample();
 	assert(last_delay == 8 && state.vote[0] && !state.quiet_samples);
+	setup(1);
+	state.monitors = 0;
+	mobile_flags = UKE_M_QUIET;
+	for (int i = 0; i < 9; i++)
+		sample();
+	assert(last_delay == 16 && state.reduced_polls == 1);
+	mobile_flags = 0;
+	sample();
+	assert(last_delay == 8 && !state.quiet_samples);
 	puts("MEMLAT worker passed 256 masks, eight callback orders, partial reads, multiplexing, missing events, hotplug, profiles and suspend");
 	return 0;
 }

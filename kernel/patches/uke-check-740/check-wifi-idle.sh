@@ -20,6 +20,11 @@ cat > policy.c <<'C'
 typedef unsigned char u8;
 enum uke_power_mode { UKE_BALANCED, UKE_SAVER, UKE_PERFORMANCE };
 static enum uke_power_mode mode;
+#define UKE_M_QUIET 256
+#define UKE_M_WIFI 16
+static int quiet, transitions;
+static int uke_mobile_flags(void){return quiet ? UKE_M_QUIET : 0;}
+static void uke_mobile_event(int e, bool v){assert(e==UKE_M_WIFI && v);transitions++;}
 static enum uke_power_mode qcom_uke_power_mode(void) { return mode; }
 enum { NL80211_IFTYPE_STATION=1, IEEE80211_IFACE_ITER_NORMAL=0 };
 struct ieee80211_vif {
@@ -74,6 +79,7 @@ int main(void){
  hw.vif.p2p=false;
  hw.vif.cfg.assoc=hw.vif.cfg.ps=true;
  puts("PASS 64 interface combinations including AP, concurrent, P2P and PS off");
+ for(quiet=0; quiet<=1; quiet++)
  for(mode=UKE_BALANCED; mode<=UKE_PERFORMANCE; mode++)
  for(int m=0;m<128;m++){
   ab.uke_mon_backoff_capable=!!(m&1);
@@ -99,11 +105,12 @@ int main(void){
    empty=(eligible&&uke_mon_backoff&&!work[0])?empty+1:0;
    ath11k_dp_service_mon_ring(&ab.mon_reap_timer);
    assert(calls==ab.hw_params.num_rxdma_per_pdev);
-   assert(ab.mon_reap_timer.when==((empty>=(mode==UKE_SAVER?4:8)&&!sooner)?105:103));
+   assert(ab.mon_reap_timer.when==((empty>=((mode==UKE_SAVER||quiet)?4:8)&&!sooner)?105:103));
    assert(ab.uke_mon_empty_polls==(empty>8?8:empty));
    total++;
   }
  }
+ assert(transitions > 0);
  printf("PASS %u timer callbacks\n",total);
 }
 C
