@@ -156,6 +156,25 @@ row-major matrix by (x, y, 1) and divide the first two components by the
 third. Discard the entire output on error. Hardware accuracy,
 reopening, throughput and power require separate device tests.
 
+### Direct DMA-BUF input
+
+With the matching DMA-BUF ioctl and headers, a producer can pass two
+completed, separately exported images to the client as inherited file
+descriptors, for example `eva-motion 3840 2160 --dmabuf 3 4 --pixels`.
+Each file must refer to a static, readable linear NV12 DMA-BUF starting
+at byte zero. Use stride equal to width, luma rows rounded up to 32,
+then chroma rows rounded up to 16. At 3840×2160 this takes 12,533,760
+bytes per image. The driver checks the mapped extent and uses the
+device's own DMA addresses.
+
+This is a synchronous, explicit handoff. Dequeue both frames, check
+producer completion and finish all CPU writes first. Hold both buffers
+out of all writer queues for the entire request. No implicit release
+fence is installed. On `EAGAIN`, reacquire ownership before submitting
+again. On `EOWNERDEAD` (client exit 3) or loss of the client before
+confirmed completion, quarantine both buffers until device recovery.
+Applications using the ioctl directly must enforce the same lifetime.
+
 ## External module headers
 
 Run `bash tests/oss/test-active-devel.sh PARENT_SPEC` with the cumulative

@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Read exactly two packed NV12 frames from stdin. No automatic retries.
+// Read two packed NV12 frames or use two handed-off DMA-BUFs. No retries.
 #include <linux/uke-eva.h>
 #include <fcntl.h>
 #include <sys/ioctl.h>
 #include <unistd.h>
 
 #include <charconv>
+#include <cerrno>
+#include <climits>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -56,31 +58,57 @@ static bool to_pixels(const uke_eva_motion &r, double (&h)[9])
 int main(int argc, char **argv)
 {
 	uke_eva_motion r{};
-	const bool pixels = argc == 4 && !std::strcmp(argv[3], "--pixels");
-	if ((argc != 3 && !pixels) || !dimension(argv[1], r.width) || !dimension(argv[2], r.height) ||
+	const bool pixels = argc > 3 && !std::strcmp(argv[argc-1], "--pixels");
+	const int count = argc - int(pixels);
+	const bool shared = count == 6 && !std::strcmp(argv[3], "--dmabuf");
+	if ((count != 3 && !shared) || !dimension(argv[1], r.width) || !dimension(argv[2], r.height) ||
 	    !((r.width == 640 && r.height == 480) || (r.width == 1280 && r.height == 720) ||
 	      (r.width == 1920 && r.height == 1080) || (r.width == 3840 && r.height == 2160))) {
-		std::fputs("usage: eva-motion WIDTH HEIGHT [--pixels] < pair.nv12\n", stderr);
+		std::fputs("usage: eva-motion WIDTH HEIGHT [--dmabuf REF_FD CURRENT_FD] [--pixels]\n", stderr);
 		return 2;
 	}
-	r.frame_bytes = r.width * r.height * 3 / 2;
-	std::vector<unsigned char> frames(2 * r.frame_bytes);
-	if (std::fread(frames.data(), 1, frames.size(), stdin) != frames.size() ||
-	    std::getc(stdin) != EOF || std::ferror(stdin)) {
-		std::fputs("expected exactly two complete NV12 frames\n", stderr);
+	unsigned long cmd = UKE_EVA_ESTIMATE_MOTION;
+	std::vector<unsigned char> frames;
+	if (shared) {
+#ifdef UKE_EVA_ESTIMATE_MOTION_DMABUF
+		__u32 a, b;
+		if (!dimension(argv[4], a) || !dimension(argv[5], b) || a > INT_MAX ||
+		    b > INT_MAX || a == b || fcntl(a, F_GETFD) < 0 || fcntl(b, F_GETFD) < 0) {
+			std::fputs("expected two distinct open DMA-BUF descriptors\n", stderr);
+			return 2;
+		}
+		cmd = UKE_EVA_ESTIMATE_MOTION_DMABUF;
+		r.frame_bytes = r.width * ((r.height + 31) & ~31U) * 3 / 2;
+		r.frame[0] = a;
+		r.frame[1] = b;
+#else
+		std::fputs("build with EVA DMA-BUF headers first\n", stderr);
 		return 2;
+#endif
+	} else {
+		r.frame_bytes = r.width * r.height * 3 / 2;
+		frames.resize(2 * r.frame_bytes);
+		if (std::fread(frames.data(), 1, frames.size(), stdin) != frames.size() ||
+		    std::getc(stdin) != EOF || std::ferror(stdin)) {
+			std::fputs("expected exactly two complete NV12 frames\n", stderr);
+			return 2;
+		}
+		r.frame[0] = reinterpret_cast<uintptr_t>(frames.data());
+		r.frame[1] = r.frame[0] + r.frame_bytes;
 	}
-	r.frame[0] = reinterpret_cast<uintptr_t>(frames.data());
-	r.frame[1] = r.frame[0] + r.frame_bytes;
 	const int fd = open("/dev/uke-eva", O_RDWR | O_CLOEXEC);
 	if (fd == -1) {
 		std::perror("open /dev/uke-eva");
 		return 1;
 	}
-	if (ioctl(fd, UKE_EVA_ESTIMATE_MOTION, &r) == -1) {
-		std::perror("UKE_EVA_ESTIMATE_MOTION");
+	if (ioctl(fd, cmd, &r) == -1) {
+		const bool retained = shared && errno == EOWNERDEAD;
+		if (retained)
+			std::fputs("EVA shutdown incomplete. Quarantine both images until recovery.\n", stderr);
+		else
+			std::perror("EVA motion");
 		close(fd);
-		return 1;
+		return retained ? 3 : 1;
 	}
 	if (close(fd) != 0) {
 		std::perror("close /dev/uke-eva");
