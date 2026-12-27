@@ -1,0 +1,147 @@
+# SPDX-License-Identifier: GPL-2.0-only
+# Offline. gawk -v mode=init|session|pair|video -f eva-retirement.awk capture
+# Accept one ordered ftrace block with a single task, function entry,
+# device-filtered dma_alloc/dma_free and iommu:unmap. Do not enable
+# io_page_fault. A pass concerns ownership only, not image correctness.
+function reject(reason) {
+    print "Invalid EVA retirement at event " (events+0) ": " reason > "/dev/stderr"
+    failed=1
+    exit 65
+}
+function hex(word) {
+    sub(/^0x/,"",word)
+    if (word !~ /^[[:xdigit:]]{1,16}$/) reject("address format")
+    return strtonum("0x" word)
+}
+function integer(word,prefix) {
+    if (index(word,prefix)!=1) reject("field")
+    word=substr(word,length(prefix)+1)
+    if (word !~ /^[1-9][0-9]{0,9}$/) reject("integer")
+    return word+0
+}
+function intersects(start,end,base,len) {
+    return start<base+len && end>base
+}
+BEGIN {
+    # Reverse order of eva_fw_mappings, followed by IPCC and CDSP.
+    fixed[1]=0xffa00000; fixed[2]=0xff80f000
+    fixed[3]=0xffb00000; fixed[4]=0xfe500000
+    split("4096 4096 8192 1048576 1048576 3145728",span)
+    split("uke_eva_dma_publish uke_eva_pas_stop uke_eva_power_shutdown " \
+          "uke_eva_vpu5_check_dma_idle uke_eva_vpu5_prepare_engine_stop " \
+          "uke_eva_pas_retire uke_eva_dma_release uke_eva_power_off",fn)
+    split("4194304 3145728 11112448 211200 460800 460800 43520 " \
+          "460800 460800 43520 244 1024",size)
+    if (mode=="init") count=split("1",order)
+    else if (mode=="session") count=split("2 1",order)
+    else if (mode=="pair" || mode=="video")
+        count=split("5 6 7 8 9 10 11 12 3 4 2 1",order)
+    else reject("mode")
+}
+$1=="scope" {
+    if (state || NF!=2) reject("task")
+    pid=integer($2,"pid=")
+    state=1
+    next
+}
+$1=="start-trace" || $1=="end-trace" {
+    if (NF!=1 || state!=($1=="start-trace" ? 1 : 2)) reject("trace markers")
+    state++
+    next
+}
+$1=="loss-counters" {
+    if (state!=3 || NF!=3 || $2!~/^[1-9][0-9]*$/ || $3!="0") reject("trace loss")
+    state++
+    next
+}
+$1=="trace" && $2=="cleaned" {
+    if (state!=4 || NF!=2) reject("cleanup")
+    state++
+    next
+}
+$1=="faults" {
+    if (state!=5 || NF!=2 || $2!="0") reject("fault report")
+    state++
+    next
+}
+/Unhandled context fault:|LOST EVENTS/ { reject("fault or lost events") }
+state!=2 || /^#/ || !NF { next }
+{
+    events++
+    if ($1!~("-" pid "$") || $2!~/^\[[0-9]+\]$/ || $4!~/^[0-9]+\.[0-9]+:$/ ||
+        $4+0<stamp) reject("task or timestamp")
+    stamp=$4+0
+    irq=substr($3,3,1)
+    if (irq!="." && !(irq=="s" && $5=="unmap:")) reject("interrupt context")
+}
+$5~/^uke_eva_/ {
+    if (++phase>8 || $5!=fn[phase]) reject("function order")
+    if (phase==1 && allocated!=1) reject("publication")
+    if (phase==2 && allocated!=count) reject("allocation count at PAS stop")
+    if (phase==8 && (released!=count || unmapped!=count || pending || other!=6))
+        reject("supplier shutdown before retirement")
+    next
+}
+$5=="dma_alloc:" || $5=="dma_free:" {
+    if ($6!="ab00000.qcom,cvp" || $7!="dir=BIDIRECTIONAL" ||
+        $8!~/^dma_addr=/ || NF!=9 || pending) reject("DMA event")
+    base=hex(substr($8,10))
+    bytes=integer($9,"size=")
+    if ($5=="dma_alloc:") {
+        i=++allocated
+        if (i>count || size[i]!=bytes || base%4096 || base<0x4b000000 ||
+            base+bytes>0xdb000000 || phase!=(i>1)) reject("allocation")
+        for (j=1;j<i;j++)
+            if (intersects(base,base+bytes,addr[j],size[j])) reject("overlap")
+        addr[i]=base
+    } else {
+        i=order[++released]
+        if (phase!=7 || !i || base!=addr[i] || bytes!=size[i] || other!=(i==1 ? 6 : 4))
+            reject("release")
+        pending=i
+    }
+    next
+}
+$5=="unmap:" {
+    if ($6!="IOMMU:" || $7!~/^iova=/ || $8!="-" || NF!=11) reject("unmap record")
+    pos=hex(substr($7,6))
+    bytes=integer($10,"size=")
+    last=pos+bytes
+    if (pos%4096 || bytes%4096 || last>0x100000000 || last!=hex($9) ||
+        bytes!=integer($11,"unmapped_size=")) reject("unmap span")
+    # A softirq can borrow this PID. Only exclude ranges disjoint from
+    # the complete allocator aperture and all four fixed mappings.
+    if (irq=="s") {
+        if (pos<0xdb000000 && last>0x4b000000) reject("IRQ inside aperture")
+        for (i=1;i<=4;i++)
+            if (intersects(pos,last,fixed[i],span[i])) reject("IRQ on fixed map")
+        disjoint++
+        next
+    }
+    if (phase!=7) reject("unmap phase")
+    if (pending) {
+        if (pos!=addr[pending] || bytes!=4096*int((size[pending]+4095)/4096))
+            reject("DMA unmap")
+        unmapped++
+        pending=0
+    } else {
+        for (i=1;i<=allocated;i++)
+            if (intersects(pos,last,addr[i],size[i])) reject("unexpected overlap")
+        if (bytes!=span[++other]) reject("auxiliary span")
+        if (other<=4) {
+            if (pos!=fixed[other] || released) reject("fixed map")
+        } else {
+            if (pos<0x4b000000 || last>0xdb000000 || unmapped!=count-1)
+                reject("IPCC or DSP range")
+            if (other==5) ipcc=pos
+            else if (intersects(pos,last,ipcc,span[5])) reject("IPCC and DSP overlap")
+        }
+    }
+    next
+}
+{ reject("unrecognized event") }
+END {
+    if (failed) exit 65
+    if (state!=6 || phase!=8) reject("incomplete")
+    print "PASS",mode,"coherent="unmapped,"other="other,"disjoint_softirq="disjoint+0
+}
