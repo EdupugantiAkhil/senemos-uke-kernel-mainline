@@ -42,6 +42,7 @@ BEGIN {
         count=split("5 6 7 8 9 10 11 12 3 4 2 1",order)
     else reject("mode")
     if (drain!="" && drain!="1") reject("drain option")
+    if (handoff!="" && (handoff!="1" || !drain)) reject("handoff option")
     if (drain) {
         if (mode!="init") {
             exchange="eva_vpu5_session_exchange"
@@ -101,6 +102,15 @@ state!=2 || /^#/ || !NF { next }
     irq=substr($3,3,1)
     if (irq!="." && !(irq=="s" && $5=="unmap:")) reject("interrupt context")
 }
+handoff && $5=="dev_pm_genpd_set_hwmode" {
+    if (!changes && phase==1 && !current && allocated==1) changes=1
+    else if (changes==1 && phase==4 && allocated==count) changes=2
+    else reject("hardware control order")
+    next
+}
+handoff && phase==1 && !changes && !($5=="unmap:" && irq=="s") {
+    reject("missing core handoff")
+}
 drain && phase==1 && $5~/^(uke_eva_|eva_vpu5_)/ && $5!=fn[2] {
     # A ready firmware needs one sample, a busy peer may need several.
     if ($5=="eva_vpu5_idle_state" && current && call[current]==$5) next
@@ -113,6 +123,7 @@ $5~/^uke_eva_/ {
     if (phase==1 && allocated!=1) reject("publication")
     if (phase==2 && drain && current!=required) reject("missing drain")
     if (phase==2 && allocated!=count) reject("allocation count at PAS stop")
+    if (phase==5 && handoff && changes!=2) reject("missing core takeback")
     if (phase==8 && (released!=count || unmapped!=count || pending || other!=6))
         reject("supplier shutdown before retirement")
     next

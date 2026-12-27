@@ -36,6 +36,10 @@ static u8 *header = host + UKE_EVA_TABLE_HEADER_BYTES + UKE_EVA_QUEUE_HEADER_BYT
 static bool stale_first, fatal_after, dropped;
 static u32 sent[12], fail, ack, cookie, reply_bytes, error;
 static int count, waits, samples;
+#ifdef UKE_EVA_PROPERTY_POWER_PLANE
+static unsigned int power_commands;
+static bool refuse_power;
+#endif
 static bool locked, leased, fault, no_wfi, refuse_xo, not_ready, late_fault;
 static u32 status;
 #define mutex_lock(x) do { assert(!locked); locked = true; } while (0)
@@ -97,6 +101,17 @@ static int eva_vpu5_issue(struct uke_eva_vpu5 *l, const u8 *packet, size_t bytes
 	assert(locked && !leased && count < 12 && bytes == uke_eva_hfi_get(packet));
 	if (fault)
 		return -EIO;
+#ifdef UKE_EVA_PROPERTY_POWER_PLANE
+	if (cmd == 0x10005 && uke_eva_hfi_get(packet + 12) == 5) {
+		assert(!expected && count == 1 && sent[0] == 0x10005);
+		assert(!power_commands++ && bytes == 24);
+		assert(uke_eva_hfi_get(packet + 8) == 1 && uke_eva_hfi_get(packet + 16) == 1);
+		assert(!uke_eva_hfi_get(packet + 20));
+		return refuse_power ? -EIO : 0;
+	}
+	if (cmd == 0x10007)
+		assert(power_commands == 1);
+#endif
 	sent[count++] = cmd;
 	if (cmd == 0x10005) {
 		assert(!expected && bytes == 20 && uke_eva_hfi_get(packet + 8) == 1);
@@ -151,6 +166,10 @@ static void reset_peer(void)
 	assert(!locked && !leased);
 	fault = late_fault = no_wfi = refuse_xo = not_ready = false;
 	count = waits = samples = fail = error = 0;
+#ifdef UKE_EVA_PROPERTY_POWER_PLANE
+	refuse_power = false;
+	power_commands = 0;
+#endif
 	ack = 0x0402104a;
 	cookie = 42;
 	reply_bytes = 44;
@@ -180,6 +199,13 @@ int main(void)
 {
 	const u32 sequence[] = { 0x10005, 0x10007, 0x04011001, 0x04011061,
 		0x04011089, 0x04011002, 0x10008, 0x10002 };
+#ifdef UKE_EVA_PROPERTY_POWER_PLANE
+	reset_peer();
+	refuse_power = true;
+	assert(uke_eva_vpu5_open_session(&link, 42) == -EIO);
+	assert(count == 1 && power_commands == 1 && !link.session_cookie && !waits);
+	puts("EVA power plane command order, size, reserved word and refusal passed");
+#endif
 	init();
 	assert(!finish_pair());
 	assert(count == 8 && !memcmp(sent, sequence, sizeof(sequence)));
