@@ -149,6 +149,12 @@ if grep -q "^static int eva_ipc_start(" "$media/sm7675-eva-platform.c"; then
     sed -n '/^static int sm7675_eva_start([^;]*$/,/^}/p
             /^static ssize_t selftest_store(/,/^}/p' "$media/sm7675-eva-platform.c" >eva-session.h
     owner_flags=(-DTEST_EVA_OWNER)
+    if grep -Fq 'qcom_uke_eva_faulted()' "$media/sm7675-eva-platform.c"; then
+        owner_flags+=(-DTEST_EVA_DMA_FAULT)
+        sed -n '/^static ssize_t dme_status_show(/,/^}/p' "$media/sm7675-eva-platform.c" >>eva-session.h
+        sed -n '/^static int eva_vpu5_issue(/,/^}/p
+                /^static int eva_vpu5_wait(/,/^}/p' "$media/uke-eva-vpu5.c" >eva-transfer.h
+    fi
     if grep -Fq 'sysfs_streq(buf, "check-ipc")' "$media/sm7675-eva-platform.c"; then
         owner_flags+=(-DTEST_EVA_CHECK_IPC)
     fi

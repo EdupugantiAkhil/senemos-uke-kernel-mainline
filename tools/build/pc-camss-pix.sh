@@ -40,7 +40,12 @@ if [[ ${CC:-gcc} == *clang* ]]; then flags+=(-fsanitize-trap=undefined); fi
     sed -n '/^#define VFE_BUS_UBWC_STATIC_CTRL/,/^#define VFE_BUS_WM_FULL_ADDR_CFG/{ /ADDR_STATUS_0/!p; }
             /^static void vfe_output_start_pix(/,/^}/p' "$cam/camss-vfe-780.c"
     sed -n '/^static void vfe_fault_line(/,/^}/p; /^int camss_ife_write_fault(/,/^}/p' "$cam/camss-vfe.c"
-    sed -n '/^static void qcom_uke_smmu_notify_fault(/,/^}/p' "$1/drivers/iommu/arm/arm-smmu/arm-smmu-qcom.c"
+    smmu="$1/drivers/iommu/arm/arm-smmu"
+    if grep -q '^bool qcom_uke_eva_faulted(' "$smmu/arm-smmu-qcom.c"; then
+        sed -n '/^#define UKE_EVA_SID /p' "$smmu/uke-eva-smmu.c"
+        sed -n '/^static bool uke_eva_dma_faulted;/,/^}/p' "$smmu/arm-smmu-qcom.c"
+    fi
+    sed -n '/^static void qcom_uke_smmu_notify_fault(/,/^}/p' "$smmu/arm-smmu-qcom.c"
 } > "$tmp/fault.inc"
 "${CC:-gcc}" -std=gnu11 -O2 -Wall -Werror -UNDEBUG "${flags[@]}" \
     -I"$tmp" "$here/pc-camss-fault.c" -o "$tmp/fault"
