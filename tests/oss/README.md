@@ -274,6 +274,31 @@ partial initialization. Only confirm detach and stream stop after both
 engines have released the buffers. Keep the file descriptions and queue
 allocation until cleanup succeeds.
 
+### Compare energy at 60 frames per second
+
+Use `tests/media/accelerator-budget.sh --video60 base trial` on the PC
+with two discharge logs and corresponding `base.frames` and `trial.frames`
+from the same boot. Use a common workload label for matching input,
+display and output settings. Record only completed output frames between
+the first and last sample midpoints, including the start and excluding
+the end. Each companion file uses this format.
+
+```text
+OUTPUT <label> <boot-sha256> <1920x1080|3840x2160> 60
+FRAME <sequence> <presentation-us> <completion-boottime-us>
+...
+DRAINED <completed-frame-count>
+```
+
+Use consecutive sequence numbers, presentation timestamps at 60 Hz and
+actual completion times from CLOCK_BOOTTIME. Record DRAINED after a
+successful drain. The check requires continuous output, matching formats
+and full window coverage within one frame. It compares joules per delivered
+frame, average power and mean and peak occupied CPU/GPU frequencies.
+Status 1 indicates an increase and 65 indicates unusable measurements.
+Check pixels and buffer retirement separately. Omit `--video60` for a
+power-only comparison without video delivery evidence.
+
 ## External module headers
 
 Run `bash tests/oss/test-active-devel.sh PARENT_SPEC` with the cumulative

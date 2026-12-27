@@ -49,10 +49,16 @@ sample_accelerator_budget() (
 if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
     set -euo pipefail
     export LC_ALL=C
+    video=0
+    if [[ ${1:-} == --video60 ]]; then
+        shift
+        video=1
+        [[ $# == 2 && -f $1.frames && -f $2.frames && ! $1.frames -ef $2.frames ]] || exit 65
+    fi
     [[ $# == 2 && -f $1 && -f $2 && ! $1 -ef $2 ]]
     here=$(dirname "$(realpath -e "$0")")
     for log in "$@"; do
         gawk -v max_gap_s=1.5 -f "$here/../graphics-cadence/integrate-discharge.awk" <"$log"
     done
-    gawk -f "$here/accelerator-budget.awk" -- "$@"
+    gawk -v video="$video" -f "$here/accelerator-budget.awk" -- "$@"
 fi

@@ -53,6 +53,64 @@ check 65 '/^START policy7 200/d'
 check 65 '/^STOP gpu/d'
 cp base trial
 if compare; then exit 1; fi
+frames() {
+    gawk -v start="$1" 'BEGIN {
+        printf "OUTPUT uhd-60 %064d 3840x2160 60\n",1
+        for(i=0;i<1800;i++) {
+            t=int(i*1000000/60)
+            print "FRAME",i,t,start*1000000+15000+t
+        }
+        print "DRAINED",1800
+    }'
+}
+frames 20 >base.frames
+frames 60 >clock
+check_video() {
+    local status=0
+    sed "$2" clock >trial.frames
+    "$here/accelerator-budget.sh" --video60 base trial >out 2>err || status=$?
+    if ((status != $1)); then
+        cat out err >&2
+        echo "Unexpected video status $status for $2" >&2
+        exit 1
+    fi
+}
+cp original trial
+check_video 0 ''
+grep -Fqx 'joules_per_frame baseline=0.066667 candidate=0.066667' out
+check_video 65 '/^FRAME 91 /d'
+check_video 65 's/^FRAME 91 /FRAME 90 /'
+check_video 65 's/^FRAME 91 [0-9]*/FRAME 91 4/'
+check_video 65 's/^FRAME 91 .*/FRAME 91 1516666 65000000/'
+check_video 65 's/3840x2160/1920x1080/'
+check_video 65 's/uhd-60/fhd-60/'
+check_video 65 's/0001 /0002 /'
+check_video 65 '/^DRAINED/d'
+check_video 65 's/DRAINED 1800/DRAINED 1799/'
+check_video 65 '/^FRAME 1799 /d;s/DRAINED 1800/DRAINED 1799/'
+check_video 65 '/^FRAME 1799 /p'
+check_video 65 '/^DRAINED/p'
+check_video 65 's/^FRAME 0 0 .*/FRAME 0 0 60009000/'
+check_video 65 's/^FRAME 1799 .*/FRAME 1799 29983333 90020000/'
+sed 's/-4000000/-4000001/' original >trial
+check_video 1 ''
+sed 's/-4000000/-3000000/' original >trial
+check_video 65 '/^FRAME 110 /d'
+# Equal mean watts over a slightly longer measured interval, with the
+# same frame count, still spends more energy per delivered frame.
+sed 's/90.00 90.02/90.01 90.03/' original >trial
+gawk '$1=="FRAME" {$4+=9000} 1' clock >trial.frames
+status=0
+"$here/accelerator-budget.sh" --video60 base trial >out 2>err || status=$?
+test "$status" = 1
+grep -Fxq 'mean_watts baseline=4.000000 candidate=4.000000' out
+grep -Fxq 'joules_per_frame baseline=0.066667 candidate=0.066689' out
+sed -i 's/3840x2160/1920x1080/' base.frames clock
+cp original trial
+check_video 0 ''
+unlink base.frames
+check_video 65 ''
+echo 'Validated complete 60 fps delivery against discharging windows'
 # Exercise the actual kernel table formats, including the GPU current row.
 mkdir -p cpu/{policy0,policy3,policy7}/stats
 for d in policy0 policy3 policy7; do
