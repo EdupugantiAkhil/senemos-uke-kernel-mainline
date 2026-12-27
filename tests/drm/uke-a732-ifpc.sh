@@ -130,3 +130,77 @@ C
 "${CC:-gcc}" -std=gnu11 -O1 -Wall -Wextra -Werror -fno-strict-aliasing \
     -fsanitize=address,undefined -fno-sanitize-recover=all -no-pie test.c -o test
 ./test
+
+# Run the GMU suspend wait and Linux polling loop with a virtual clock.
+sed -n '/^static bool a6xx_gmu_check_idle_level(/,/^}/p; /^int a6xx_gmu_wait_for_idle(/,/^}/p' \
+    "$gpu/a6xx_gmu.c" >wait.inc
+sed -n '/^#define poll_timeout_us(/,/^})/p; /^#define read_poll_timeout(/,+2p' \
+    "$gpu/../../../../../include/linux/iopoll.h" >poll.inc
+cat >wait.c <<'C'
+#include <assert.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <errno.h>
+typedef uint32_t u32;
+typedef uint64_t u64, ktime_t;
+enum { GMU_IDLE_STATE_ACTIVE=0, GMU_IDLE_STATE_SPTP=2, GMU_IDLE_STATE_IFPC=3 };
+struct adreno_gpu;
+struct ops {bool (*gx_is_on)(struct adreno_gpu *);};
+struct adreno_gpu {u32 chip_id; struct ops *funcs; struct {bool needs_hw_init;} base;};
+struct a6xx_gmu {int idle_level;};
+struct a6xx_gpu {struct a6xx_gmu gmu; struct adreno_gpu base;};
+#define container_of(ptr,type,member) ((type *)(ptr))
+#define adreno_is_a8xx(a) false
+#define REG_A8XX_GPU_GMU_CX_GMU_RPMH_POWER_STATE 8
+#define REG_A6XX_GPU_GMU_CX_GMU_RPMH_POWER_STATE 6
+static unsigned reads, sleeps, fallback, warnings, samples;
+static int last;
+static u64 now, ready;
+static u32 gmu_read(struct a6xx_gmu *gmu,int reg) {
+ assert(reg==6);reads++;
+ if(gmu->idle_level==0)return 0;
+ return now>=ready?3:0;
+}
+static bool powered;
+static bool gx(struct adreno_gpu *gpu) {(void)gpu;return powered;}
+#define ADRENO_IDLE_TIMEOUT 1000
+#define jiffies_to_usecs(j) ((j)*1000)
+#define ktime_get() now
+#define ktime_add_us(t,v) ((t)+(v))
+#define ktime_compare(t,v) (((t)>(v))-((t)<(v)))
+#define might_sleep_if(x) assert(x)
+#define barrier() ((void)0)
+#define cpu_relax() ((void)0)
+#define usleep_range(a,b) do { assert((a)>=10 && (b)<=100); sleeps++;now+=(b); } while(0)
+#define spin_until(cond) (fallback++, (cond)?0:-ETIMEDOUT)
+#define dev_warn_ratelimited(...) ((void)warnings++)
+#define trace_msm_gmu_idle_wait(level,rc) do { samples++;last=(rc); } while(0)
+#include "poll.inc"
+#include "wait.inc"
+static void check(u32 id,int level,u64 delay,bool on,int result,unsigned slow) {
+ struct ops ops={gx};
+ struct a6xx_gpu gpu={.gmu={level},.base={.chip_id=id,.funcs=&ops}};
+ reads=sleeps=fallback=warnings=samples=now=0;powered=on;ready=delay;
+ assert(a6xx_gmu_wait_for_idle(&gpu.gmu)==result);
+ assert(samples==1 && last==result && fallback==slow);
+ assert(warnings==(unsigned)(!slow && result==-ETIMEDOUT));
+ assert(reads==sleeps+1);
+ if(!slow && result)assert(now>=1000000 && now<=1000100);
+ else if(!slow)assert(now==delay);
+}
+int main(void){
+ check(0x43030b00,3,0,false,0,0);
+ check(0x43030b00,3,300,false,0,0);
+ check(0x43030b00,3,1000100,false,0,0);
+ check(0x43030b00,3,2000000,false,-ETIMEDOUT,0);
+ check(0x43030b00,3,0,true,-ETIMEDOUT,0);
+ check(0x43030b00,0,0,true,0,1);
+ check(1,3,0,false,0,1);
+ check(1,2,0,true,0,1);
+ puts("PASS A732 paced wait, final poll, GX on, timeout, opt-out and unrelated GPUs");
+}
+C
+"${CC:-gcc}" -std=gnu11 -O1 -Wall -Wextra -Werror -fno-strict-aliasing \
+    -fsanitize=address,undefined -fno-sanitize-recover=all -no-pie wait.c -o wait
+./wait
