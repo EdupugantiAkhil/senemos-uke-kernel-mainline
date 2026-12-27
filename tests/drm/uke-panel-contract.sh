@@ -67,7 +67,7 @@ int main(void) {
  struct kernel_param option={&msm_uke_defaults[0]};
  resolve(); for(unsigned i=0;i<ARRAY_SIZE(msm_uke_defaults);i++)assert(!*msm_uke_defaults[i].enabled);
  fitted=true;resolve();
- assert(!a732_ifpc_trial && cliffs_wb_dnsc && o82_hdr10_trial && o82_live_render_size && dp_dsc_adaptive_bpp && dp_mst_dsc_adaptive_bpp);
+ assert(a732_ifpc_trial && cliffs_wb_dnsc && o82_hdr10_trial && o82_live_render_size && dp_dsc_adaptive_bpp && dp_mst_dsc_adaptive_bpp);
  struct kernel_param wb={&msm_uke_defaults[1]};
  assert(!msm_uke_set("0",&wb));resolve();assert(!cliffs_wb_dnsc);
  assert(!msm_uke_set("1",&wb));

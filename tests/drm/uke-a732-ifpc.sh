@@ -11,8 +11,12 @@ sed -n '/ADRENO_CHIP_IDS(0x43030b00)/,/preempt_record_size/p' "$gpu/a7xx_catalog
 sed -n '/^struct cpu_gpu_lock {/,/^};/p' "$gpu/a6xx_gpu.h" >lock.inc
 sed -n '/^static const u32 a732_ifpc_reglist_regs\[\]/,/^};/p' "$gpu/a7xx_catalog.c" >list.inc
 sed -n '/^static void a7xx_patch_pwrup_reglist(/,/^}/p' "$gpu/a6xx_gpu.c" >builder.inc
+grep -Fq 'gmu->idle_level = a6xx_gmu_use_ifpc(adreno_gpu) ?' "$gpu/a6xx_gmu.c"
+sed -n '/^#define A732_IFPC_REG_COUNT /p' "$gpu/a6xx_gpu.h" >selection.inc
+sed -n '/^static bool a6xx_gmu_use_ifpc(/,/^}/p' "$gpu/a6xx_gmu.c" >>selection.inc
 cat >test.c <<'C'
 #include <assert.h>
+#include <stdbool.h>
 #include <stdint.h>
 #include <stddef.h>
 #include <stdio.h>
@@ -38,8 +42,12 @@ struct a6xx_info {
  const struct adreno_reglist_list *ifpc_reglist,*pwrup_reglist;
  const struct adreno_reglist_pipe_list *dyn_pwrup_reglist;
 };
-struct info { const struct a6xx_info *a6xx; };
+struct info { const struct a6xx_info *a6xx; unsigned quirks; };
 struct adreno_gpu { const struct info *info; u32 chip_id; };
+#define ADRENO_QUIRK_IFPC BIT(4)
+static bool fitted, a732_ifpc_trial;
+#define of_machine_is_compatible(s) (fitted && !strcmp(s,"xiaomi,uke"))
+#include "selection.inc"
 struct a6xx_gpu {
  void *pwrup_reglist_ptr;
  struct { unsigned idle_level; } gmu;
@@ -53,6 +61,39 @@ static void gpu_write(struct msm_gpu *gpu,u32 r,u32 val) {
  assert(r==REG_A7XX_CP_APERTURE_CNTL_HOST);gpu->pipe=val;
 }
 #include "builder.inc"
+static void selection(void) {
+ u32 regs[53];
+ assert(sizeof regs == sizeof a732_ifpc_reglist_regs);
+ memcpy(regs,a732_ifpc_reglist_regs,sizeof regs);
+ struct adreno_reglist_list list={regs,53};
+ struct a6xx_info hw={.ifpc_reglist=&list};
+ struct info info={.a6xx=&hw};
+ struct adreno_gpu gpu={&info,0x43030b00};
+ for(unsigned i=0;i<8;i++){
+  fitted=i&1;
+  a732_ifpc_trial=i&2;
+  info.quirks=(i&4)?ADRENO_QUIRK_IFPC:0;
+  gpu.chip_id=0x43030b00;
+  assert(a6xx_gmu_use_ifpc(&gpu)==(fitted && a732_ifpc_trial));
+  gpu.chip_id=1;
+  assert(a6xx_gmu_use_ifpc(&gpu)==!!info.quirks);
+ }
+ gpu.chip_id=0x43030b00;
+ for(int n=0;n<=54;n++){
+  list.count=n;
+  assert(a6xx_gmu_use_ifpc(&gpu)==(n==53));
+ }
+ list.count=53;
+ for(unsigned i=0;i<2;i++){
+  regs[i]=0;
+  assert(!a6xx_gmu_use_ifpc(&gpu));
+  regs[i]=a732_ifpc_reglist_regs[i];
+ }
+ list.regs=NULL;
+ assert(!a6xx_gmu_use_ifpc(&gpu));
+ hw.ifpc_reglist=NULL;
+ assert(!a6xx_gmu_use_ifpc(&gpu));
+}
 static void run(u32 id, unsigned idle, int exists, unsigned n) {
  _Alignas(uint64_t) unsigned char bytes[8192]={0};
  struct cpu_gpu_lock *l=(void *)bytes;
@@ -61,7 +102,7 @@ static void run(u32 id, unsigned idle, int exists, unsigned n) {
  const struct adreno_reglist_list ifpc={a732_ifpc_reglist_regs,sizeof(a732_ifpc_reglist_regs)/4},pre={p,2};
  const struct adreno_reglist_pipe_list dyn={d,1};
  const struct a6xx_info hw={exists?&ifpc:NULL,&pre,&dyn};
- const struct info info={&hw};
+ const struct info info={.a6xx=&hw};
  struct msm_gpu gpu={.adreno={&info,id},.hw={bytes,{idle},0}};
  u32 *out=(void *)l->regs;
  assert(ifpc.count==53);
@@ -77,12 +118,13 @@ static void run(u32 id, unsigned idle, int exists, unsigned n) {
  assert(!*out && !gpu.pipe && gpu.hw.dynamic_sel_reglist_offset==2);
 }
 int main(void) {
+ selection();
  run(0x43030b00,0,1,0);
  run(0x43030b00,3,1,53);
  run(0x43030b00,3,0,0);
  run(1,0,1,53);
  run(1,0,0,0);
- puts("A732 IFPC restore, opt-out, empty list, other chips and pipe offsets passed");
+ puts("A732 IFPC selection, addressing, restore, opt-out, other chips and pipe offsets passed");
 }
 C
 "${CC:-gcc}" -std=gnu11 -O1 -Wall -Wextra -Werror -fno-strict-aliasing \
