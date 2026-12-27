@@ -4,6 +4,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <linux/dma-heap.h>
+#include <linux/wrapfd.h>
 #include <linux/dma-buf.h>
 #include <linux/genetlink.h>
 #include <linux/net_apf.h>
@@ -28,6 +29,7 @@
 #include <sys/reboot.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/klog.h>
 #include <sys/syscall.h>
 #include <sys/utsname.h>
 #include <unistd.h>
@@ -395,6 +397,198 @@ static void policy_audio(void)
 }
 
 
+static void wrapper_failure(void)
+{
+	int err = errno;
+	static char log[65536];
+	int n = klogctl(3, log, sizeof(log) - 1);
+
+	if (n > 0) {
+		log[n] = 0;
+		for (char *line = strtok(log, "\n"); line; line = strtok(NULL, "\n"))
+			if (strstr(line, "context_inode") || strstr(line, "anonclass=[wrapfd]"))
+				puts(line);
+	}
+	errno = err;
+}
+
+static void heap(const char *path)
+{
+	struct dma_heap_allocation_data alloc = { .len = 4096, .fd_flags = O_RDWR };
+	uint32_t out;
+	uint64_t len = 8192;
+	struct dma_heap_recycle_data recycle = {
+		.fd_flags = O_RDWR | O_CLOEXEC, .in_count = 1, .out_count = 1,
+		.in_fds_ptr = (uintptr_t)&alloc.fd, .out_fds_ptr = (uintptr_t)&out,
+		.out_lens_ptr = (uintptr_t)&len,
+	};
+	struct wrapfd_wrap wrap = { .prot = PROT_READ };
+	struct wrapfd_get_state state = {};
+	int h = open(path, O_RDWR), w = open("/dev/wrapfd", O_RDWR), fd;
+	unsigned char *map;
+
+	printf("Exercise %s\n", path);
+	CHECK(h >= 0 && w >= 0);
+	CHECK(!ioctl(h, DMA_HEAP_IOCTL_ALLOC, &alloc));
+	map = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, alloc.fd, 0);
+	CHECK(map != MAP_FAILED);
+	map[42] = 87;
+	CHECK(ioctl(h, DMA_HEAP_IOCTL_RECYCLE, &recycle) < 0 && errno == EBUSY);
+	CHECK(!munmap(map, 4096));
+	CHECK(!ioctl(h, DMA_HEAP_IOCTL_RECYCLE, &recycle));
+	CHECK(fcntl(alloc.fd, F_GETFD) < 0 && errno == EBADF);
+	wrap.fd = out;
+	fd = ioctl(w, WRAPFD_DEV_IOC_WRAP, &wrap);
+	if (fd < 0)
+		wrapper_failure();
+	CHECK(fd >= 0);
+	CHECK(fcntl(fd, F_GETFD) == FD_CLOEXEC);
+	CHECK(lseek(fd, 0, SEEK_END) == (off_t)len);
+	CHECK(!ioctl(fd, WRAPFD_DEV_IOC_ACQUIRE_OWNERSHIP));
+	CHECK(!ioctl(fd, WRAPFD_DEV_IOC_GET_STATE, &state));
+	CHECK(state.state == WRAPFD_CONTENT_RDONLY);
+	CHECK(mmap(NULL, len, PROT_WRITE, MAP_SHARED, fd, 0) == MAP_FAILED);
+	map = mmap(NULL, len, PROT_READ, MAP_SHARED, fd, 0);
+	CHECK(map != MAP_FAILED && map[42] == 87 && !map[4138]);
+	CHECK(mprotect(map, len, PROT_WRITE) < 0);
+	CHECK(ioctl(fd, WRAPFD_DEV_IOC_EMPTY) < 0 && errno == EBUSY);
+	CHECK(!munmap(map, len));
+	CHECK(!ioctl(fd, WRAPFD_DEV_IOC_EMPTY));
+	CHECK(!ioctl(fd, WRAPFD_DEV_IOC_GET_STATE, &state) && !state.state);
+	close(fd);
+	close(out);
+	close(h);
+	close(w);
+	puts("PASS recycle rollback, reuse, zero extension and WrapFD");
+}
+
+static void monitor_test(void)
+{
+	struct dma_heap_allocation_data a = { .len = 4096, .fd_flags = O_RDWR };
+	struct wrapfd_wrap wrap = { .prot = PROT_READ | PROT_WRITE };
+	struct wrapfd_add_monitor watch = { .events = WRAPFD_EVENTS_MASK };
+	struct wrapfd_del_monitor del = { .events = WRAPFD_EVENTS_MASK };
+	struct wrapfd_load load = { .len = 4 };
+	struct wrapfd_rewrap move = { .prot = PROT_READ };
+	struct wrapfd_repopulate refill = {};
+	struct wrapfd_event event = {};
+	struct wrapfd_events query = { .len = 1, .arr = (uintptr_t)&event };
+	int64_t id = -1;
+	struct wrapfd_add_monitors add = { .monitors = {
+		.len = 1, .arr = (uintptr_t)&watch, .results = (uintptr_t)&id,
+	} };
+	struct pollfd waiter = { .events = POLLIN };
+	int h = open("/dev/dma_heap/system", O_RDWR), w = open("/dev/wrapfd", O_RDWR), fd, ro;
+	char *p;
+
+	CHECK(h >= 0 && w >= 0 && !ioctl(h, DMA_HEAP_IOCTL_ALLOC, &a));
+	wrap.fd = a.fd;
+	fd = ioctl(w, WRAPFD_DEV_IOC_WRAP, &wrap);
+	if (fd < 0)
+		wrapper_failure();
+	CHECK(fd >= 0);
+	CHECK(!fcntl(fd, F_GETFD));
+	CHECK(lseek(fd, 0, SEEK_END) == 4096 && !lseek(fd, 0, SEEK_SET));
+	CHECK(lseek(fd, 1, SEEK_SET) < 0 && errno == EINVAL);
+	struct dma_buf_sync sync = { .flags = DMA_BUF_SYNC_RW };
+	CHECK(!ioctl(fd, DMA_BUF_IOCTL_SYNC, &sync));
+	sync.flags |= DMA_BUF_SYNC_END;
+	CHECK(!ioctl(fd, DMA_BUF_IOCTL_SYNC, &sync));
+	watch.fd = fd;
+	waiter.fd = w;
+	CHECK(!ioctl(w, WRAPFD_DEV_IOC_ADD_MONITOR, &add) && id > 0);
+	CHECK(!ioctl(fd, WRAPFD_DEV_IOC_ACQUIRE_OWNERSHIP));
+	for (int guest = 0; guest < 2; guest++) {
+		int status;
+		pid_t child;
+
+		if (guest)
+			CHECK(!ioctl(fd, WRAPFD_DEV_IOC_ALLOW_GUESTS));
+		child = fork();
+		CHECK(child >= 0);
+		if (!child) {
+			if (!guest) {
+				CHECK(lseek(fd, 0, SEEK_END) < 0 && errno == EACCES);
+				CHECK(ioctl(fd, DMA_BUF_IOCTL_SYNC, &sync) < 0 && errno == EACCES);
+			} else {
+				CHECK(lseek(fd, 0, SEEK_END) == 4096);
+				sync.flags = DMA_BUF_SYNC_READ;
+				CHECK(!ioctl(fd, DMA_BUF_IOCTL_SYNC, &sync));
+				sync.flags |= DMA_BUF_SYNC_END;
+				CHECK(!ioctl(fd, DMA_BUF_IOCTL_SYNC, &sync));
+				CHECK(ioctl(fd, WRAPFD_DEV_IOC_EMPTY) < 0 && errno == EPERM);
+			}
+			_exit(0);
+		}
+		CHECK(waitpid(child, &status, 0) == child && !status);
+	}
+	CHECK(!ioctl(fd, WRAPFD_DEV_IOC_PROHIBIT_GUESTS));
+	load.fd = open("/sbin/init", O_RDONLY);
+	CHECK(!ioctl(fd, WRAPFD_DEV_IOC_LOAD, &load));
+	close(load.fd);
+	p = mmap(NULL, 4096, PROT_READ, MAP_SHARED, fd, 0);
+	CHECK(p != MAP_FAILED && !memcmp(p, "\177ELF", 4));
+	CHECK(!munmap(p, 4096));
+	CHECK(poll(&waiter, 1, 0) == 1);
+	CHECK(!ioctl(w, WRAPFD_DEV_IOC_QUERY_EVENTS, &query));
+	CHECK(query.count == 1 && event.id == (uint64_t)id &&
+	      event.events == (WRAPFD_EVENT_MAP | WRAPFD_EVENT_UNMAP | WRAPFD_EVENT_OWN |
+			       WRAPFD_EVENT_LOAD | WRAPFD_EVENT_LOAD_DONE));
+	CHECK(!poll(&waiter, 1, 0));
+	CHECK(ioctl(fd, WRAPFD_DEV_IOC_REWRAP, &move) < 0 && errno == EBUSY);
+	close(a.fd);
+	ro = ioctl(fd, WRAPFD_DEV_IOC_REWRAP, &move);
+	CHECK(ro >= 0 && !fcntl(ro, F_GETFD));
+	CHECK(lseek(fd, 0, SEEK_END) < 0 && errno == ENODATA);
+	CHECK(ioctl(ro, DMA_BUF_SET_NAME, "guest") < 0 && errno == EACCES);
+	p = mmap(NULL, 4096, PROT_READ, MAP_SHARED, ro, 0);
+	CHECK(p != MAP_FAILED && !p[0] && !p[1]);
+	CHECK(!munmap(p, 4096));
+	a.fd = 0;
+	a.fd_flags |= O_CLOEXEC;
+	CHECK(!ioctl(h, DMA_HEAP_IOCTL_ALLOC, &a));
+	refill.fd = a.fd;
+	refill.wrapfd = fd;
+	CHECK(!ioctl(w, WRAPFD_DEV_IOC_REPOPULATE, &refill));
+	CHECK(fcntl(fd, F_GETFD) == FD_CLOEXEC);
+	CHECK(!ioctl(fd, WRAPFD_DEV_IOC_RELEASE_OWNERSHIP));
+	del.id = id;
+	add.monitors.arr = (uintptr_t)&del;
+	CHECK(!ioctl(w, WRAPFD_DEV_IOC_DEL_MONITOR, &add) && id == 0);
+	CHECK(!poll(&waiter, 1, 0));
+	close(a.fd);
+	close(ro);
+	close(fd);
+	close(w);
+	close(h);
+	puts("PASS WrapFD cloexec, seek, guest ACL, DMA sync, load, poll, zero and repopulate");
+}
+
+/* Load a compiled test policy in this disposable guest only. */
+static void enforce_policy(void)
+{
+	struct stat st;
+	int policy, load;
+	void *data;
+
+	policy = open("/policy.bin", O_RDONLY);
+	CHECK(policy >= 0 && !fstat(policy, &st));
+	CHECK(st.st_size > 0 && st.st_size < 64 * 1024 * 1024);
+	data = mmap(NULL, st.st_size, PROT_READ, MAP_PRIVATE, policy, 0);
+	CHECK(data != MAP_FAILED);
+	CHECK(!mount("selinuxfs", "/sys/fs/selinux", "selinuxfs", 0, NULL));
+	if (!atoi(read_text("/sys/fs/selinux/enforce")))
+		put("/sys/fs/selinux/enforce", "1");
+	load = open("/sys/fs/selinux/load", O_WRONLY);
+	CHECK(load >= 0 && write(load, data, st.st_size) == st.st_size);
+	close(load);
+	CHECK(!munmap(data, st.st_size));
+	close(policy);
+	CHECK(atoi(read_text("/sys/fs/selinux/enforce")) == 1);
+	printf("SELinux context %s\n", read_text("/proc/self/attr/current"));
+	puts("PASS SELinux policy loaded in enforcing mode");
+}
+
 int main(void)
 {
 	struct utsname uts;
@@ -434,6 +628,11 @@ int main(void)
 #ifdef TEST_MOBILE_POLICY
 	CHECK(!uke_mobile_test());
 #endif
+	if (!access("/policy.bin", F_OK))
+		enforce_policy();
+	heap("/dev/dma_heap/system");
+	heap("/dev/dma_heap/system-uncached");
+	monitor_test();
 	puts("PASS mobile selected feature set");
 	reboot(RB_POWER_OFF);
 	return 1;

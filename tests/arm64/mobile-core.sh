@@ -17,7 +17,7 @@ source "$here/pc-production.env"
 release=$(<"$image_dir/kernel.release")
 test -s "$image_dir/Image"
 test -s "$image_dir/modules.tar.zst"
-for option in CPU_FREQ_TIMES UID_SYS_STATS RT_SOFTIRQ_AWARE_SCHED NET_APF \
+for option in CPU_FREQ_TIMES UID_SYS_STATS RT_SOFTIRQ_AWARE_SCHED NET_APF ANDROID_WRAPFD DMABUF_HEAPS_SYSTEM_MOBILE \
     QCOM_UKE_MOBILE F2FS_FS SCHED_PELT_MULTIPLIER PTSHARE HUGETLB_PAGE HUGETLB_PMD_PAGE_TABLE_SHARING MODULE_SIG_FORCE; do
     grep -Fxq "CONFIG_$option=y" "$image_dir/config" ||
         { echo "Missing built-in option $option" >&2; exit 1; }
@@ -60,7 +60,10 @@ for name in ath11k system_heap; do
     need_module "$name"
 done
 mkdir -p root/{dev,proc,sys} linux
-cp "$kernel"/include/uapi/linux/{dma-heap,net_apf}.h linux/
+cp "$kernel"/include/uapi/linux/{dma-heap,net_apf,wrapfd}.h linux/
+if [[ -n ${UKE_TEST_SELINUX_POLICY:-} ]]; then
+    install -m 600 "$UKE_TEST_SELINUX_POLICY" root/policy.bin
+fi
 policy=()
 if [[ -n $policy_obj ]]; then
     export SENEMOS_ARM64_ROOT
@@ -101,4 +104,7 @@ env TMPDIR="$work" LD_LIBRARY_PATH="$qemu/usr/lib64" timeout -k 3s 75s \
 cat serial.log
 grep -aF "Booted $release on aarch64" serial.log
 grep -aF "PASS mobile selected feature set" serial.log
-! grep -aqE 'FAIL|Kernel panic|BUG:|Oops:|WARNING: CPU:|KASAN:' serial.log || exit 1
+if [[ -n ${UKE_TEST_SELINUX_POLICY:-} ]]; then
+    grep -aF "PASS SELinux policy loaded in enforcing mode" serial.log
+fi
+! grep -aqE 'FAIL|Kernel panic|BUG:|Oops:|WARNING: CPU:|KASAN:|context_inode is not initialized' serial.log || exit 1
