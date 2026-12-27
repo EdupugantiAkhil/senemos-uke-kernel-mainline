@@ -163,6 +163,16 @@ positions or total memory usage. The command accepts widths
 of eight. It issues no hardware commands. Use `rustc --edition=2021 --test`
 on the same source to check layout, bounds and alignment.
 
+Use `--frame` to list byte offsets, roles and declared lengths for a
+single-pass NV12 frame at half scale with confidence and SLIC enabled.
+This profile omits GME and the external motion map. Pass `--check-frame`
+instead to inspect exactly one 636-byte little-endian command on standard
+input before buffer mapping. It checks the command type and length, the
+13 descriptor sizes, zero offsets and nonnegative active handles. Keep
+captures private. Geometry comes from the command line. The check covers
+declarations only. Verify session configuration, actual allocations,
+output values and hardware completion separately.
+
 ## EVA application input
 
 For a prepared tree with `linux/uke-eva.h`, run
