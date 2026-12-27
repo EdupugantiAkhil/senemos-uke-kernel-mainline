@@ -42,9 +42,13 @@ static unsigned long jiffies;
 static int boots, pages, scans, rejects, commands;
 static bool pen, reject_matrix;
 static u16 counter;
-enum fault { OK, HEADER, CHECKSUM, WDT, SHORT, SHUTDOWN, DUPLICATE };
+enum fault { OK, HEADER, CHECKSUM, WDT, SHORT, SHUTDOWN, DUPLICATE, BUS_ERROR };
 static enum fault fault;
 static unsigned faults;
+enum transition { SUSPEND, PANEL_OFF, REMOVE };
+static int cancel_scan, cancel_page;
+static enum transition transition;
+static enum fault cancel_result;
 static u16 get_unaligned_le16(const u8 *p) { return p[0] | p[1] << 8; }
 static u32 get_unaligned_le32(const u8 *p)
 {
@@ -56,8 +60,10 @@ static u64 get_unaligned_le64(const u8 *p)
 }
 static void put16(u8 *p, u16 v) { p[0] = v; p[1] = v >> 8; }
 C
-grep -E '^#define NVT_UKE_(WIRE_SIZE|IRQ_FALLBACK_MS|STALE_INPUT_MS) |^static bool reuse_scan_page =' "$spi" >> test.c
-grep '^#define NVT_UKE_CALIBRATION_FRAMES ' "$src/nt36532-uke-matrix.h" >> test.c
+{
+    grep -E '^#define NVT_UKE_(WIRE_SIZE|IRQ_FALLBACK_MS|STALE_INPUT_MS) |^static bool reuse_scan_page =' "$spi"
+    grep '^#define NVT_UKE_CALIBRATION_FRAMES ' "$src/nt36532-uke-matrix.h"
+} >> test.c
 cat >> test.c <<'C'
 struct spi_message { size_t actual_length; };
 struct nvt_uke_touch {
@@ -75,18 +81,34 @@ struct nvt_uke_touch {
     bool fault, removed, idle_reset, frame_counter_valid, candidate_valid, contacts_active;
     bool pen_scanning, pen_scan_blocked, bark_muted, scan_page_valid, scan_page_blocked;
 };
+/* Each path invalidates the epoch before draining the threaded IRQ. */
+static int cancel_transfer(struct nvt_uke_touch *t, struct spi_message *msg)
+{
+    switch (transition) {
+    case SUSPEND: t->suspended = true; break;
+    case PANEL_OFF: t->panel_ready = false; break;
+    case REMOVE: t->removed = true; break;
+    }
+    t->epoch++;
+    if (cancel_result == SHORT)
+        msg->actual_length--;
+    return cancel_result == BUS_ERROR ? -EIO : 0;
+}
 static int spi_sync(struct nvt_uke_touch *t, struct spi_message *msg)
 {
     if (msg == &t->page_msg) {
         assert(t->tx[0] == 0xff);
         msg->actual_length = 3;
         pages++;
+        if (cancel_page == pages) return cancel_transfer(t, msg);
         return 0;
     }
     assert(msg == &t->scan_msg);
     scans++;
     msg->actual_length = NVT_UKE_WIRE_SIZE;
+    if (cancel_scan == scans) return cancel_transfer(t, msg);
     enum fault event = faults ? (faults--, fault) : OK;
+    if (event == BUS_ERROR) return -EIO;
     if (event == SHUTDOWN) t->epoch++;
     if (event == SHORT) msg->actual_length--;
     memset(t->rx, 0, sizeof(t->rx));
@@ -150,8 +172,40 @@ static void init(void)
                 .check_ready = nvt_ready, .delay_ms = delay },
     };
     boots = pages = scans = rejects = commands = faults = 0;
+    cancel_scan = cancel_page = 0;
     jiffies = 0;
     irq(1, 1, 1);
+}
+static void check_cancel(enum transition event)
+{
+    const enum fault results[] = { OK, SHORT, BUS_ERROR };
+
+    transition = event;
+    for (unsigned i = 0; i < sizeof(results) / sizeof(results[0]); i++) {
+        cancel_result = results[i];
+        for (int retry = 0; retry <= 2; retry++) {
+            for (int page = 0; page <= 1; page++) {
+                init();
+                fault = CHECKSUM;
+                faults = retry;
+                /* Reuse the first page unless testing explicit page selection. */
+                if (page) {
+                    t.scan_page_valid = false;
+                    cancel_page = pages + retry + 1;
+                } else {
+                    cancel_scan = scans + retry + 1;
+                }
+                irq(retry + page, retry + !page, 0);
+                assert(t.epoch != t.transfer_epoch && !t.scan_page_valid);
+                assert(!t.io_errors && !boots && !t.fault && !rejects);
+                assert(t.recovery_budget == 1 && !t.recovery_attempts);
+                assert(t.checksum_retries == (retry > 0));
+                assert(t.checksum_second_reads == (retry > 1));
+                assert(!t.checksum_recovered);
+                irq(0, 0, 0);
+            }
+        }
+    }
 }
 int main(void)
 {
@@ -224,6 +278,14 @@ int main(void)
     fault = SHORT; faults = 1;
     irq(0, 1, 0);
     assert(t.io_errors == 1 && t.recovery_attempts == 1 && boots == 1);
+    init();
+    fault = BUS_ERROR; faults = 1;
+    irq(0, 1, 0);
+    assert(t.io_errors == 1 && t.recovery_attempts == 1 && boots == 1);
+    check_cancel(SUSPEND);
+    check_cancel(PANEL_OFF);
+    check_cancel(REMOVE);
+    puts("PASS THP cancel during 54 page, scan and retry completions");
     puts("PASS synthetic THP: 1440 scans, 1441 vs 2880 messages, fallback and lifecycle cases");
 }
 C
