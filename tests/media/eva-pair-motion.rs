@@ -1,0 +1,120 @@
+// SPDX-License-Identifier: GPL-2.0-only
+//! Validate a single sm7675-eva selftest_status + dme_status snapshot on the PC.
+//! The driver's 640x480 pair contains a synthetic (+16,+8) translation.
+//! Check both mapping conventions, requiring one consistent direction.
+#![forbid(unsafe_code)]
+use std::io::{self, Read};
+
+fn report(text: &str) -> Option<(i32, f64)> {
+    let mut lines = text.lines();
+    if lines.next()? != "init=0 stop=0 retained=0" || lines.next()? != "result=0 frames=2" {
+        return None;
+    }
+    let mut h = [0.0; 9];
+    let (mut width, mut height) = (0u32, 0u32);
+    for frame in ["frame=0", "frame=1"] {
+        let mut fields = lines.next()?.split(' ');
+        if fields.next()? != frame {
+            return None;
+        }
+        let flags = fields.next()?.strip_prefix("flags=")?;
+        if flags.len() != 8 || !flags.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return None;
+        }
+        let valid = u32::from_str_radix(flags, 16).ok()? & 1 != 0;
+        let (w, y) = fields.next()?.strip_prefix("domain=")?.split_once('x')?;
+        width = w.parse().ok()?;
+        height = y.parse().ok()?;
+        for cell in &mut h {
+            let raw = fields.next()?;
+            if raw.len() != 16 || !raw.bytes().all(|b| b.is_ascii_hexdigit()) {
+                return None;
+            }
+            *cell = f64::from_bits(u64::from_str_radix(raw, 16).ok()?);
+            if !cell.is_finite() {
+                return None;
+            }
+        }
+        if fields.next().is_some() || (frame == "frame=1" && !valid) {
+            return None;
+        }
+    }
+    if lines.next().is_some() || width == 0 || height == 0 {
+        return None;
+    }
+    let sx = f64::from(width) / 640.0;
+    let sy = f64::from(height) / 480.0;
+    let mut errors = [0.0f64; 2];
+    // Fitted Codec2 centered transform, evaluated directly in the DME domain.
+    for x in [64., 320., 576.] {
+        for y in [64., 240., 416.] {
+            let u = (x + 320.) * sx;
+            let v = (y + 240.) * sy;
+            let w = h[6] * u + h[7] * v + h[8];
+            if !w.is_finite() || w.abs() <= 1e-12 {
+                return None;
+            }
+            let dx = ((h[0] * u + h[1] * v + h[2]) / w - u) / sx;
+            let dy = ((h[3] * u + h[4] * v + h[5]) / w - v) / sy;
+            if !dx.is_finite() || !dy.is_finite() {
+                return None;
+            }
+            for (peak, sign) in errors.iter_mut().zip([1., -1.]) {
+                *peak = peak
+                    .max((dx - sign * 16.).abs())
+                    .max((dy - sign * 8.).abs());
+            }
+        }
+    }
+    [1, -1]
+        .into_iter()
+        .zip(errors)
+        .find(|(_, error)| *error <= 2.)
+}
+
+fn main() {
+    let mut text = String::new();
+    if io::stdin().take(4097).read_to_string(&mut text).is_ok() && text.len() <= 4096 {
+        if let Some((direction, peak)) = report(&text) {
+            println!("DME points=9 direction={direction} max_axis_error_px={peak:.6}");
+            return;
+        }
+    }
+    eprintln!("Missing or invalid paired DME result");
+    std::process::exit(1);
+}
+
+#[test]
+fn validate_motion() {
+    let sample = |dx: f64, dy: f64, scale: f64| {
+        let mut s = String::from("init=0 stop=0 retained=0\nresult=0 frames=2\n");
+        for frame in 0..2 {
+            s.push_str(&format!("frame={frame} flags={frame:08x} domain=320x240"));
+            for value in [1., 0., dx, 0., 1., dy, 0., 0., scale] {
+                s.push_str(&format!(" {:016x}", value.to_bits()));
+            }
+            s.push('\n');
+        }
+        s
+    };
+    let valid = sample(8., 4., 1.);
+    assert_eq!(report(&valid), Some((1, 0.)));
+    assert_eq!(report(&sample(-8., -4., 1.)), Some((-1, 0.)));
+    assert_eq!(report(&sample(9., 3., 1.)), Some((1, 2.)));
+    for bad in [
+        sample(9.1, 4., 1.),
+        sample(8., -4., 1.),
+        sample(0., 0., 1.),
+        sample(8., 4., 0.),
+        sample(f64::NAN, 4., 1.),
+        sample(8., f64::INFINITY, 1.),
+        valid.replace("retained=0", "retained=1"),
+        valid.replace("320x", "0x"),
+        valid.replace("flags=00000001", "flags=00000000"),
+        valid.repeat(2),
+        valid.replace("frame=0", "frame=1"),
+        valid[..valid.len() - 2].to_string(),
+    ] {
+        assert!(report(&bad).is_none());
+    }
+}
