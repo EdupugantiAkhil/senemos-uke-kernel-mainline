@@ -7,6 +7,9 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
+#[path = "pc-camera-raw.rs"]
+pub mod raw;
+
 use core::num::{NonZeroU32, NonZeroU64};
 
 #[repr(u32)]
@@ -56,10 +59,15 @@ pub struct Session {
 }
 
 impl Session {
-    // A non-wrapping HFI address range is a necessary condition. The owner
-    // must still pin and validate the indirect payload and every reference.
+    // ICP tables, mailboxes, global sync and the hardware mutex are not
+    // command storage. An indirect payload must fit one mapped window and
+    // the 32-bit HFI pointer, even on a 36-bit image stream. The transport
+    // must additionally prove ownership of every backing page.
     fn range(address: u64, length: u32) -> Option<NonZeroU32> {
-        if length == 0 || address % 4 != 0 || address.checked_add(length.into())? > 1 << 32 {
+        let end = address.checked_add(length.into())?;
+        let shared = address >= 0xc070_0000 && end <= 0xf950_0000;
+        let io = address >= 0xf950_0000 && end <= 1 << 32;
+        if length == 0 || address % 4 != 0 || !(shared || io) {
             return None;
         }
         NonZeroU32::new(address as u32)
@@ -290,6 +298,34 @@ impl Session {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn fitted_indirect_windows() {
+        for addr in [
+            0x1000,
+            0xc0100000,
+            0xc0200000,
+            0xc0300000,
+            0xc06ffffc,
+            0xc0700001,
+            0xf94ffffc,
+            0xfffffffc,
+            1 << 32,
+            u64::MAX,
+        ] {
+            assert!(Session::range(addr, 8).is_none(), "{addr:#x}");
+        }
+        for addr in [0xc0700000, 0xf94ffff8, 0xf9500000, 0xfffffff8] {
+            assert_eq!(Session::range(addr, 8).unwrap().get() as u64, addr);
+        }
+        assert!(Session::range(0xc0700000, 0).is_none());
+        for (stream, _, op) in STREAMS {
+            let mut s = configured(stream, op, false);
+            let request = NonZeroU32::new(1).unwrap();
+            assert!(!s.frame(0xc0200000, 4592, request, 8192));
+            assert!(!s.frame(0xf94ff000, 4592, request, 8192));
+            assert!(s.frame(0xf9500000, 4592, request, 8192));
+        }
+    }
     use super::*;
     use Stream::*;
 
@@ -307,11 +343,11 @@ mod tests {
         assert!(!s.configure(0, 4096, 0));
         assert!(!s.configure(0xfffe, 4096, 0));
         assert!(!s.configure(0xffff_ff00, 4096, 0));
-        assert!(!s.configure(0x1000, 4, 0));
-        assert!(s.configure(0x1000, 4096, 8192));
+        assert!(!s.configure(0xc070_1000, 4, 0));
+        assert!(s.configure(0xc070_1000, 4096, 8192));
         assert_eq!(
             s.command(&mut out).unwrap(),
-            [40, 16842766, op - 3, LO, HI, 0, 0, 1, 13, 0x1000].as_flattened_bytes()
+            [40, 16842766, op - 3, LO, HI, 0, 0, 1, 13, 0xc070_1000].as_flattened_bytes()
         );
         let mut ack = if op == 4 {
             [44, 16908302, 1, LO, HI, 0, 0, 0, 0, 0, 0].as_flattened_bytes()
@@ -322,7 +358,7 @@ mod tests {
             ack[36] ^= 1;
         }
         assert_eq!(s.accept(&ack), !corrupt);
-        assert!(!s.configure(0x1000, 4096, 8192));
+        assert!(!s.configure(0xc070_1000, 4096, 8192));
         s
     }
 
@@ -335,17 +371,17 @@ mod tests {
             for variant in 0..16 {
                 let mut s = configured(stream, op, false);
                 let id = NonZeroU32::new(37).unwrap();
-                assert!(!s.frame(0x8000, 4, id, 8192));
+                assert!(!s.frame(0xc070_8000, 4, id, 8192));
                 if op == 8 {
-                    assert!(!s.frame(0x8000, 4592, id, 8191));
+                    assert!(!s.frame(0xc070_8000, 4592, id, 8191));
                 }
-                assert!(s.frame(0x8000, 4592, id, 8192));
+                assert!(s.frame(0xc070_8000, 4592, id, 8192));
                 assert!(!s.abort());
                 assert_eq!(
                     s.command(&mut out).unwrap(),
-                    [40, 16842766, op - 2, LO, HI, 37, 0, 1, 13, 0x8000].as_flattened_bytes()
+                    [40, 16842766, op - 2, LO, HI, 37, 0, 1, 13, 0xc070_8000].as_flattened_bytes()
                 );
-                assert!(!s.frame(0x8000, 4592, id, 8192));
+                assert!(!s.frame(0xc070_8000, 4592, id, 8192));
                 let mut ack = [40, 16908302, op - 2, LO, HI, 37, 0, 0, 0, 0].as_flattened_bytes();
                 match variant {
                     0 => assert!(s.accept(&ack)),
@@ -379,7 +415,7 @@ mod tests {
                         continue;
                     }
                 }
-                assert!(!s.frame(0x8000, 4592, id, 8192));
+                assert!(!s.frame(0xc070_8000, 4592, id, 8192));
                 assert_eq!(s.command(&mut out).unwrap().len(), 44);
                 assert!(
                     s.accept(&[44, 16908298, op, LO, HI, 0, 0, 0, 0, 0, 0].as_flattened_bytes())
