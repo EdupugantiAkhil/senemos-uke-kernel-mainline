@@ -137,6 +137,12 @@ Verify these symbols are traceable on the pinned build first. Function
 entry shows call order only. Check the write result and post-run status
 separately to establish that the calls succeeded.
 
+For kernels that delegate MVS1 power control, include the built-in
+`dev_pm_genpd_set_hwmode` function for the issuing task and use both
+`-v drain=1` and `-v handoff=1`. The reader expects one transition after
+queue publication and another during the DMA idle check. Verify the
+controller and execution domains are both off after each successful stop.
+
 ## EVA application input
 
 For a prepared tree with `linux/uke-eva.h`, run
