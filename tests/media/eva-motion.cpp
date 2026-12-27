@@ -23,13 +23,44 @@ static bool dimension(const char *s, __u32 &value)
 	return result.ec == std::errc{} && result.ptr == end;
 }
 
+// Conjugate the fitted centered transform into the input pixel coordinates.
+// The last row is affine in x and y. Testing the four corners detects a
+// vanishing homogeneous denominator anywhere in the picture.
+static bool to_pixels(const uke_eva_motion &r, double (&h)[9])
+{
+	const double cx = r.domain_width * .5, cy = r.domain_height * .5;
+	const double sx = double(r.domain_width) / r.width;
+	const double sy = double(r.domain_height) / r.height;
+	const double z = h[8] + (cx * h[6] + cy * h[7]);
+	const double m[] = {
+		h[0] - cx * h[6], (h[1] - cx * h[7]) * sy / sx,
+		(h[2] + (cx * h[0] + cy * h[1] - cx * z)) / sx,
+		(h[3] - cy * h[6]) * sx / sy, h[4] - cy * h[7],
+		(h[5] + (cx * h[3] + cy * h[4] - cy * z)) / sy,
+		sx * h[6], sy * h[7], z,
+	};
+	for (double v : m)
+		if (!std::isfinite(v))
+			return false;
+	for (double x : {0., double(r.width - 1)}) {
+		for (double y : {0., double(r.height - 1)}) {
+			const double w = m[6] * x + m[7] * y + z;
+			if (!std::isfinite(w) || w == 0 || std::signbit(w) != std::signbit(z))
+				return false;
+		}
+	}
+	std::memcpy(h, m, sizeof(h));
+	return true;
+}
+
 int main(int argc, char **argv)
 {
 	uke_eva_motion r{};
-	if (argc != 3 || !dimension(argv[1], r.width) || !dimension(argv[2], r.height) ||
+	const bool pixels = argc == 4 && !std::strcmp(argv[3], "--pixels");
+	if ((argc != 3 && !pixels) || !dimension(argv[1], r.width) || !dimension(argv[2], r.height) ||
 	    !((r.width == 640 && r.height == 480) || (r.width == 1280 && r.height == 720) ||
 	      (r.width == 1920 && r.height == 1080) || (r.width == 3840 && r.height == 2160))) {
-		std::fputs("usage: eva-motion WIDTH HEIGHT < pair.nv12\n", stderr);
+		std::fputs("usage: eva-motion WIDTH HEIGHT [--pixels] < pair.nv12\n", stderr);
 		return 2;
 	}
 	r.frame_bytes = r.width * r.height * 3 / 2;
@@ -60,11 +91,14 @@ int main(int argc, char **argv)
 	bool valid = (r.flags & 1) && r.domain_width && r.domain_height && h[8] != 0;
 	for (double v : h)
 		valid &= std::isfinite(v);
-	if (!valid) {
+	if (!valid || (pixels && !to_pixels(r, h))) {
 		std::fputs("invalid motion result\n", stderr);
 		return 1;
 	}
-	std::printf("domain=%ux%u flags=%08x", r.domain_width, r.domain_height, r.flags);
+	if (pixels)
+		std::printf("pixels=%ux%u flags=%08x", r.width, r.height, r.flags);
+	else
+		std::printf("domain=%ux%u flags=%08x", r.domain_width, r.domain_height, r.flags);
 	for (double v : h)
 		std::printf(" %.17g", v);
 	std::putchar('\n');

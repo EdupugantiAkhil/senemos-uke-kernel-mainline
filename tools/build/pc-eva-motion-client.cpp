@@ -56,6 +56,15 @@ extern "C" int __wrap_ioctl(int fd, unsigned long cmd, ...)
 		h[3] = std::numeric_limits<double>::quiet_NaN();
 	if (!std::strcmp(mode, "divisor"))
 		h[8] = -0.;
+	if (!std::strcmp(mode, "crossing"))
+		h[6] = -1. / 256.;
+	if (!std::strcmp(mode, "overflow"))
+		h[3] = std::numeric_limits<double>::max();
+	if (!std::strcmp(mode, "perspective")) {
+		r->domain_width = 160;
+		h[6] = 1. / 1024.;
+		h[1] = .25;
+	}
 	std::memcpy(r->matrix, h, sizeof(h));
 	return 0;
 }
