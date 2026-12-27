@@ -200,6 +200,22 @@ row-major matrix by (x, y, 1) and divide the first two components by the
 third. Discard the entire output on error. Hardware accuracy,
 reopening, throughput and power require separate device tests.
 
+### Identify the raw matrix convention
+
+Build `tests/media/eva-shear.rs` on the PC with `rustc --edition=2021`.
+Run `./eva-shear --pair > pair.nv12` to generate two 640×480 frames.
+The horizontal shift varies by row, from −4 pixels at row 48 to +8 at
+row 432. For a capture of this exact pair from a compatible client,
+feed the single raw `domain=` line to `./eva-shear --check`. Omit
+`--pixels` on the client to preserve the original coordinate system.
+
+The check requires a unique mapping within two pixels on each axis at
+all 15 points. The output `center_offset` multiplies the half-width and
+half-height added before scaling to the reported domain. A direction of
+`1` maps the first image to the second and `-1` maps the second to the
+first. The PC tool never opens a device. Synthetic matrices can test
+the reader but cannot establish the hardware convention or accuracy.
+
 ### Direct DMA-BUF input
 
 With the matching DMA-BUF ioctl and headers, a producer can pass two
