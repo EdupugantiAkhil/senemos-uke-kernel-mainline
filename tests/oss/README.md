@@ -253,6 +253,27 @@ again. On `EOWNERDEAD` (client exit 3) or loss of the client before
 confirmed completion, quarantine both buffers until device recovery.
 Applications using the ioctl directly must enforce the same lifetime.
 
+## Standalone WB2 and Iris
+
+Build `tests/media/iris-wb-slot.cpp` and `tests/media/iris-wb-queue.cpp`
+separately as C++17 programs with assertions enabled and DRM headers
+on the include path. Run both on the PC. They exercise the shared NV12
+buffer lifecycle with simulated ioctls. Frame timestamps in these tests
+are synthetic and provide no throughput measurement.
+
+Use `IrisWbQueue<N>` with a dedicated encoder OUTPUT queue, a standalone
+writeback connector and one event loop. Negotiate the visible crop and
+padded format before `prepare`. Call `begin` with increasing timestamps in
+microseconds. On a zero framebuffer ID check `failed()`. A healthy queue
+needs a completion event before another attempt. Abort on a rejected
+atomic job or a missing fence. On success pass the signalled out-fence
+and matching timestamp to `encode`. Close the borrowed fence in the
+caller. Return raw OUTPUT dequeues with `release` and drain compressed
+CAPTURE buffers separately. Stop on any error. Call `retire` even after
+partial initialization. Only confirm detach and stream stop after both
+engines have released the buffers. Keep the file descriptions and queue
+allocation until cleanup succeeds.
+
 ## External module headers
 
 Run `bash tests/oss/test-active-devel.sh PARENT_SPEC` with the cumulative
