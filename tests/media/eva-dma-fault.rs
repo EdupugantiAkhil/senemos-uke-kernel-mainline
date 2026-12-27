@@ -2,6 +2,10 @@
 //! Offline diagnostic for one 640x480 local DME pair. Supply only time-ordered
 //! dma_alloc / dma_free records for ab00000.qcom,cvp and one matching SMMU
 //! context-fault report from the same trial. Do not enable io_page_fault.
+//! Optionally include all twelve matching iommu:unmap reports with ftrace
+//! task prefixes. That event has no domain ID. Require the releasing task,
+//! the exact page span and the complete release order. This event follows
+//! page table removal but precedes the caller's final IOTLB sync.
 //! Ordering is the order of reports. dma_free is traced BEFORE the unmap.
 //! A match never proves when the bus transaction took place or that a PTE
 //! was live. No address or input line is printed. No device access.
@@ -49,12 +53,43 @@ struct Report {
     slot: &'static str,
     extent: &'static str,
     release_reported: bool,
+    unmap_reported: Option<bool>,
     write: bool,
+}
+
+fn task(line: &str) -> Option<u32> {
+    let (prefix, _) = line.split_once('[')?;
+    let (_, pid) = prefix.trim_end().rsplit_once('-')?;
+    pid.parse().ok().filter(|&n| n != 0)
+}
+
+fn removal(line: &str, base: u64, bytes: u64) -> Option<()> {
+    let mut words = line
+        .split_ascii_whitespace()
+        .skip_while(|s| !matches!(*s, "unmap:" | "dma_free:" | "dma_alloc:"));
+    if words.next()? != "unmap:" || words.next()? != "IOMMU:" {
+        return None;
+    }
+    let span = bytes.next_multiple_of(4096);
+    (hex(words.next()?.strip_prefix("iova=")?)? == base
+        && words.next()? == "-"
+        && hex(words.next()?)? == base + span
+        && words.next()?.strip_prefix("size=")?.parse::<u64>().ok()? == span
+        && words
+            .next()?
+            .strip_prefix("unmapped_size=")?
+            .parse::<u64>()
+            .ok()?
+            == span
+        && words.next().is_none())
+    .then_some(())
 }
 
 fn classify(input: &str) -> Option<Report> {
     let mut bases = [0; SLOTS.len()];
-    let (mut allocated, mut freed) = (0, 0);
+    let (mut allocated, mut freed, mut unmapped) = (0, 0, 0);
+    let detailed = input.split_ascii_whitespace().any(|w| w == "unmap:");
+    let mut owner = None;
     let mut fault = None;
     for line in input.lines() {
         if line.contains("Unhandled context fault:") {
@@ -68,13 +103,29 @@ fn classify(input: &str) -> Option<Report> {
             }
             let addr = hex(field(line, "iova=")?)?;
             let write = hex(field(line, "fsynr=")?)? & 16 != 0;
-            fault = Some((addr, write, freed));
+            fault = Some((addr, write, freed, unmapped));
             continue;
+        }
+        if detailed {
+            let pid = task(line)?;
+            if *owner.get_or_insert(pid) != pid {
+                return None;
+            }
+            if freed > unmapped {
+                let i = FREE[unmapped];
+                removal(line, bases[i], SLOTS[i].1)?;
+                unmapped += 1;
+                continue;
+            }
         }
         let mut words = line
             .split_ascii_whitespace()
-            .skip_while(|s| !matches!(*s, "dma_alloc:" | "dma_free:"));
-        let alloc = words.next()? == "dma_alloc:";
+            .skip_while(|s| !matches!(*s, "dma_alloc:" | "dma_free:" | "unmap:"));
+        let alloc = match words.next()? {
+            "dma_alloc:" => true,
+            "dma_free:" => false,
+            _ => return None,
+        };
         if words.next()? != DEVICE || field(line, "dir=")? != "BIDIRECTIONAL" {
             return None;
         }
@@ -104,10 +155,10 @@ fn classify(input: &str) -> Option<Report> {
             freed += 1;
         }
     }
-    if freed != FREE.len() {
+    if freed != FREE.len() || (detailed && unmapped != freed) {
         return None;
     }
-    let (addr, write, before) = fault?;
+    let (addr, write, before, removed) = fault?;
     for (i, &(slot, size)) in SLOTS.iter().enumerate() {
         if addr >= bases[i] && addr < bases[i] + size.next_multiple_of(4096) {
             return Some(Report {
@@ -118,6 +169,7 @@ fn classify(input: &str) -> Option<Report> {
                     "page-tail"
                 },
                 release_reported: FREE[..before].contains(&i),
+                unmap_reported: detailed.then(|| FREE[..removed].contains(&i)),
                 write,
             });
         }
@@ -130,8 +182,12 @@ fn main() {
     if io::stdin().take(32769).read_to_string(&mut text).is_ok() && text.len() <= 32768 {
         if let Some(r) = classify(&text) {
             eprintln!(
-                "REJECT EVA slot={} extent={} write={} free_reported_before_fault={}",
-                r.slot, r.extent, r.write, r.release_reported
+                "REJECT EVA slot={} extent={} write={} free_reported_before_fault={} unmap_reported_before_fault={}",
+                r.slot, r.extent, r.write, r.release_reported, match r.unmap_reported {
+                    Some(true) => "true",
+                    Some(false) => "false",
+                    None => "unknown",
+                }
             );
             std::process::exit(2);
         }
@@ -179,6 +235,7 @@ mod tests {
                     assert_eq!(hit.slot, slot);
                     assert_eq!(hit.extent, "payload");
                     assert_eq!(hit.release_reported, FREE[..n].contains(&i));
+                    assert_eq!(hit.unmap_reported, None);
                     assert!(!hit.write);
                 }
             }
@@ -186,6 +243,53 @@ mod tests {
                 assert_eq!(classify(&trial(i, size, 0)).unwrap().extent, "page-tail");
             }
             assert!(classify(&trial(i, size.next_multiple_of(4096), 0)).is_none());
+        }
+    }
+
+    #[test]
+    fn page_table_removal_records() {
+        let mut s = String::new();
+        let task = "sh-123 [001] ...1. 4.000001: ";
+        for i in 0..SLOTS.len() {
+            s += task;
+            s += &event(i, true);
+        }
+        let mut cuts = vec![s.len()];
+        for i in FREE {
+            s += task;
+            s += &event(i, false);
+            cuts.push(s.len());
+            let base = 0x50000000 + ((i as u64) << 24);
+            let n = SLOTS[i].1.next_multiple_of(4096);
+            s += &format!(
+                "{task}unmap: IOMMU: iova=0x{base:016x} - 0x{:016x} size={n} unmapped_size={n}\n",
+                base + n
+            );
+            cuts.push(s.len());
+        }
+        let fault = "Unhandled context fault: fsr=0x402, iova=0x52000001, fsynr=0x2, cbfrsynra=0x1920, cb=1\n";
+        for (n, &pos) in cuts.iter().enumerate() {
+            let mut text = s.clone();
+            text.insert_str(pos, fault);
+            let report = classify(&text).unwrap();
+            assert_eq!(report.release_reported, n >= 17);
+            assert_eq!(report.unmap_reported, Some(n >= 18));
+        }
+        s += fault;
+        for bad in [
+            s.replacen("unmapped_size=462848", "unmapped_size=0", 1),
+            s.replacen("unmap:", "unmap: unmap:", 1),
+            s.replacen("unmap:", "map:", 1),
+            s.replacen("size=462848", "size=460800", 1),
+            s.replacen("0x0000000054071000", "0x0000000054071001", 1),
+            s.replacen("iova=0x0000000054000000", "iova=0x0000000055000000", 1),
+            s.replacen(&format!("{task}unmap:"), "sh-444 [001] unmap:", 1),
+            s.replacen(&s[cuts[1]..cuts[2]], "", 1),
+            s.replacen(&s[cuts[23]..cuts[24]], "", 1),
+            s.replacen(&s[cuts[1]..cuts[2]], &s[cuts[1]..cuts[2]].repeat(2), 1),
+        ] {
+            assert_ne!(s, bad);
+            assert!(classify(&bad).is_none());
         }
     }
 
