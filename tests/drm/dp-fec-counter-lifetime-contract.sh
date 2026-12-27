@@ -30,11 +30,11 @@ struct readback {
 	unsigned int count;
 };
 
-static struct readback counter(bool active, struct msm_dp_panel *panel)
+static struct readback counter(bool active, bool mst, struct msm_dp_panel *panel)
 {
 	bool dsc_active, dsc_counter_valid;
 C
-sed -n '/^[[:space:]]*dsc_active = active && smp_load_acquire/p; /^[[:space:]]*dsc_counter_valid = dsc_active && READ_ONCE/p' \
+sed -n '/^[[:space:]]*dsc_active = active && !mst && smp_load_acquire/p; /^[[:space:]]*dsc_counter_valid = dsc_active && READ_ONCE/p' \
     "$dp/dp_display.c" >> "$out.c"
 printf '\treturn (struct readback){' >> "$out.c"
 sed -n 's/^[[:space:]]*\(dsc_counter_valid, dsc_counter_valid ? panel->dsc_uncorrected : 0\));$/\1};/p' \
@@ -54,17 +54,18 @@ int main(void)
 {
 	struct msm_dp_panel panel = {true, true, 37};
 
-	assert(counter(true, &panel).valid && counter(true, &panel).count == 37);
-	assert(!counter(false, &panel).valid && counter(false, &panel).count == 0);
+	assert(counter(true, false, &panel).valid && counter(true, false, &panel).count == 37);
+	assert(!counter(false, false, &panel).valid && counter(false, false, &panel).count == 0);
+	assert(!counter(true, true, &panel).valid && counter(true, true, &panel).count == 0);
 	panel.dsc_active = false;
-	assert(!counter(true, &panel).valid && counter(true, &panel).count == 0);
+	assert(!counter(true, false, &panel).valid && counter(true, false, &panel).count == 0);
 
 	new_stream(&panel);
-	assert(panel.dsc_active && !counter(true, &panel).valid);
-	assert(counter(true, &panel).count == 0);
+	assert(panel.dsc_active && !counter(true, false, &panel).valid);
+	assert(counter(true, false, &panel).count == 0);
 	panel.dsc_uncorrected = 0;
 	panel.dsc_counter_valid = true;
-	assert(counter(true, &panel).valid && counter(true, &panel).count == 0);
+	assert(counter(true, false, &panel).valid && counter(true, false, &panel).count == 0);
 
 	puts("DP FEC counter stream lifetime and old-sample refusal verified.");
 }

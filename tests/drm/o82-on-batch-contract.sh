@@ -2,6 +2,10 @@
 # Execute the real supplier ON grouping and verify every transferred packet.
 set -Eeuo pipefail
 root=$(cd -- "$(dirname -- "$0")/../.." && pwd)
+display=$root/src/display
+if [[ $# == 1 ]]; then
+    display=$(realpath -e "$1")/drivers/gpu/drm/panel
+fi
 work=$(mktemp -d)
 trap 'rm -r -- "$work"' EXIT
 cat > "$work/check.c" <<'C'
@@ -22,9 +26,9 @@ typedef uint8_t u8; typedef uint16_t u16;
 struct drm_display_mode {unsigned int clock,hdisplay,hsync_start,hsync_end,htotal,
     vdisplay,vsync_start,vsync_end,vtotal,width_mm,height_mm;};
 C
-sed -n '/^struct o82_command {/,/^struct o82_panel {/p' "$root/src/display/panel-xiaomi-o82.c" |
+sed -n '/^struct o82_command {/,/^struct o82_panel {/p' "$display/panel-xiaomi-o82.c" |
     sed '$d; /#include "o82-data.h"/d' >> "$work/check.c"
-cat "$root/src/display/o82-data.h" >> "$work/check.c"
+cat "$display/o82-data.h" >> "$work/check.c"
 cat >> "$work/check.c" <<'C'
 struct mipi_dsi_device {int unused;};
 struct mipi_dsi_msg {unsigned int channel,type,flags;size_t tx_len;const void *tx_buf;};
@@ -48,7 +52,13 @@ static int qcom_uke_dsi_on_batch(struct mipi_dsi_device *dsi,const struct mipi_d
     return (int)chunks++==failure ? -EIO:0;
 }
 C
-sed -n '/^static int o82_on_batch(/,/^static int o82_power_off(/p' "$root/src/display/panel-xiaomi-o82.c" |
+if grep -q '^static int o82_on_batch(.*bool raw)' "$display/panel-xiaomi-o82.c"; then
+    sed -n '/^static bool o82_raw_omit_dsc(/,/^}/p' "$display/panel-xiaomi-o82.c" >> "$work/check.c"
+    echo '#define send_on(ctx) o82_on_batch(ctx, false)' >> "$work/check.c"
+else
+    echo '#define send_on(ctx) o82_on_batch(ctx)' >> "$work/check.c"
+fi
+sed -n '/^static int o82_on_batch(/,/^static int o82_power_off(/p' "$display/panel-xiaomi-o82.c" |
     sed '$d' >> "$work/check.c"
 cat >> "$work/check.c" <<'C'
 int main(void) {
@@ -60,7 +70,7 @@ int main(void) {
         const unsigned int count=supplier ? 8:10;
         for(failure=-1;failure<(int)count;failure++) {
             command=chunks=total=settled=0;
-            assert(o82_on_batch(&ctx)==(failure<0 ? 0:-EIO));
+            assert(send_on(&ctx)==(failure<0 ? 0:-EIO));
             assert(chunks==(failure<0 ? count:(unsigned int)failure+1));
             if(failure<0) {
                 assert(command==(supplier ? 108U:171U));
@@ -68,9 +78,9 @@ int main(void) {
             } else assert(settled==(failure>=(int)count-2 ? 120U:0U));
         }
         ctx.oem_refresh_modes=false;command=chunks=0;
-        assert(o82_on_batch(&ctx)==-EINVAL && !command && !chunks);
+        assert(send_on(&ctx)==-EINVAL && !command && !chunks);
         ctx.oem_refresh_modes=true;ctx.active=NULL;
-        assert(o82_on_batch(&ctx)==-EINVAL && !command && !chunks);
+        assert(send_on(&ctx)==-EINVAL && !command && !chunks);
     }
 }
 C
