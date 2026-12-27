@@ -48,6 +48,7 @@ need_module() {
     printf '"/%s.ko",\n' "$name" >> modules.inc
 }
 need_module msm
+need_module snd-soc-fs19xx
 for item in qcom_stats llcc-qcom qcom-sm7675-llcc-pmu ufs-qcom phy-qcom-qmp-ufs dispcc-sm8550 snd-compress snd-soc-hdmi-codec q6apm-dai q6apm-lpass-dais q6prm q6prm-clocks snd-soc-qcom-sdw snd-soc-lpass-rx-macro snd-soc-lpass-wsa-macro snd-soc-lpass-tx-macro snd-soc-lpass-va-macro fastrpc i2c-qcom-cci i2c-qcom-geni ir-spi phy-qcom-qmp-combo typec_ucsi ucsi_glink wcd939x-uke-typec snd-soc-wcd939x-sdw pinctrl-lpass-lpi pinctrl-palawan-lpass-lpi soundwire-qcom uke-audio-card qcom-iris sm7675-eva snd-q6apm hci_uart qcom_q6v5_pas;do need_module "$item";done
 extra=()
 if ((general)); then
