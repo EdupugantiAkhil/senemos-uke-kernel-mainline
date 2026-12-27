@@ -71,6 +71,8 @@ if ((general)); then
     mkudffs --new-file --blocksize=2048 --media-type=hd --label=UKE root/test.udf 4096 >/dev/null
 fi
 if ((appnodes)); then
+    need_module dwc3-qcom
+    modinfo -F parmtype root/dwc3.ko | grep -Fx 'uke_gen2:bool' > /dev/null
     for item in ch341 pl2303 ftdi_sio cp210x cdc_wdm cdc_mbim qmi_wwan usblp \
         snd_usb_audio snd_seq_ump_client sr_mod usbmon vkms qaic v4l2loopback uvcvideo \
         ppp_async ppp_synctty ppp_deflate bsd_comp pppoe l2tp_ppp uke_ssc qcom_battmgr; do

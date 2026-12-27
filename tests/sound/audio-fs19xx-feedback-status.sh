@@ -8,9 +8,10 @@ trap 'rm -rf -- "$tmp"' EXIT
 
 awk '/^#define FS19XX_(REG_DIGSTAT|DIGSTAT_ADC_RUN|DIGSTAT_DAC_RUN|REG_I2SCTRL|I2SCTRL_DOE)[[:space:]]/ {print; ++n}
      END {if (n != 5) exit 1}' "$src" > "$tmp/registers.inc"
-awk '/^static int fs19xx_feedback_status_info\(/ {keep=1; ++start}
-     /^static const struct snd_kcontrol_new fs19xx_controls\[\]/ {keep=0; ++end}
-     keep {print} END {if (start != 1 || end != 1) exit 1}' "$src" > "$tmp/control.inc"
+awk '/^static int fs19xx_feedback_status_(info|get)\(/ {keep=1; ++start}
+     keep {print}
+     keep && /^}/ {keep=0; ++end}
+     END {if (keep || start != 2 || end != 2) exit 1}' "$src" > "$tmp/control.inc"
 awk '/\.name = "Feedback Converter Status",/ {keep=1; ++start}
      keep && /^[[:space:]]*\},/ {keep=0; ++end}
      keep {print} END {if (start != 1 || end != 1) exit 1}' "$src" > "$tmp/access"
@@ -44,7 +45,13 @@ struct snd_ctl_elem_value { struct { struct { long value[4]; } integer; } value;
 
 static struct fs19xx_priv amp;
 static bool authorized;
-static unsigned int read_count, fail_read, digital_status, interface_status;
+static unsigned int read_count, fail_read, lose_after, digital_status, interface_status;
+
+static bool q6apm_fs19xx_running(void)
+{
+    assert(amp.lock == 1);
+    return read_count < lose_after;
+}
 
 static int *acquire(int *lock)
 {
@@ -80,7 +87,7 @@ static struct fs19xx_priv *snd_soc_component_get_drvdata(struct snd_soc_componen
 
 static int regmap_read(void *map, unsigned int reg, unsigned int *value)
 {
-    assert(map == amp.regmap && amp.lock == 1);
+    assert(map == amp.regmap && amp.lock == 1 && read_count < lose_after);
     ++read_count;
     assert((read_count == 1 && reg == 0x06) || (read_count == 2 && reg == 0x17));
     if (read_count == fail_read)
@@ -99,6 +106,7 @@ static void reset_amp(void)
     };
     authorized = true;
     read_count = fail_read = 0;
+    lose_after = 3;
 }
 
 static void check_values(const struct snd_ctl_elem_value *out, long known,
@@ -140,6 +148,14 @@ int main(void)
         assert(!fs19xx_feedback_status_get(&ctl, &out) && !read_count);
         check_values(&out, 0, 0, 0, 0);
     }
+    for (unsigned int boundary = 0; boundary <= 2; ++boundary) {
+        reset_amp();
+        lose_after = boundary;
+        digital_status = interface_status = 0xffff;
+        memset(&out, 0xff, sizeof(out));
+        assert(!fs19xx_feedback_status_get(&ctl, &out) && read_count == boundary);
+        check_values(&out, 0, 0, 0, 0);
+    }
     for (unsigned int state = 0; state < 8; ++state) {
         reset_amp();
         digital_status = 0xfffcU | (state & 3);
@@ -153,13 +169,13 @@ int main(void)
         assert(fs19xx_feedback_status_get(&ctl, &out) == -EIO && read_count == fault);
         check_values(&out, 0, 0, 0, 0);
     }
-    puts("FS19xx converter status: four flags, restricted and idle reads without bus access, two bus failures passed.");
+    puts("FS19xx converter status: flags, restricted and idle reads, three protection loss boundaries and two bus failures passed.");
 }
 EOF
 
 args=(-std=gnu11 -Wall -Wextra -Werror -Wno-unused-parameter)
 if [[ ${SANITIZE:-0} == 1 ]]; then
-    args+=(-fsanitize=address,undefined -fno-sanitize-recover=all)
+    args+=("-fsanitize=address,undefined" -fno-sanitize-recover=all)
 fi
 "${CC:-cc}" "${args[@]}" "$tmp/fixture.c" -o "$tmp/fixture"
 "$tmp/fixture"
