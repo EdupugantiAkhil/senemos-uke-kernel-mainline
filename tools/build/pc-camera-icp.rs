@@ -7,10 +7,10 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
-#[path = "pc-camera-raw.rs"]
-pub mod raw;
 #[path = "pc-camera-frames.rs"]
 pub mod frames;
+#[path = "pc-camera-raw.rs"]
+pub mod raw;
 
 use core::num::{NonZeroU32, NonZeroU64};
 
@@ -58,6 +58,7 @@ pub struct Session {
     configured: bool,
     scratch_needed: u32,
     last_request: u32,
+    bps_output: Option<frames::Picture>,
 }
 
 impl Session {
@@ -123,7 +124,41 @@ impl Session {
             return false;
         }
         self.last_request = request.get();
+        self.bps_output = None;
         self.phase = Phase::Frame(h, ptr);
+        true
+    }
+
+    // Bind the projected BPS full output to this exact HFI request.
+    pub fn bps_frame(
+        &mut self,
+        address: u64,
+        request: NonZeroU32,
+        output: frames::Picture,
+    ) -> bool {
+        if self.stream.destroy() != 4 || !output.valid() || !self.frame(address, 184, request, 0) {
+            return false;
+        }
+        self.bps_output = Some(output);
+        true
+    }
+
+    // HFI acceptance alone is insufficient. Also require the caller's
+    // completed producer fence and consume the handoff only once.
+    pub fn take_bps_output(&mut self, retired: NonZeroU32, input: frames::Picture) -> bool {
+        let Some(output) = self.bps_output else {
+            return false;
+        };
+        let Some(sent) = NonZeroU32::new(self.last_request) else {
+            return false;
+        };
+        if self.pending
+            || !matches!(self.phase, Phase::Open(_))
+            || !frames::handoff(sent, Some(retired), output, input)
+        {
+            return false;
+        }
+        self.bps_output = None;
         true
     }
 
@@ -137,6 +172,7 @@ impl Session {
             return false;
         }
         self.pending = false;
+        self.bps_output = None;
         self.phase = Phase::Abort(h);
         true
     }
@@ -150,6 +186,7 @@ impl Session {
             configured: false,
             scratch_needed: 0,
             last_request: 0,
+            bps_output: None,
         }
     }
 
@@ -231,6 +268,7 @@ impl Session {
     pub fn cancel(&mut self) {
         self.phase = Phase::Failed;
         self.pending = false;
+        self.bps_output = None;
     }
 
     // A malformed or late reply invalidates this exchange. An actual transport
@@ -238,6 +276,7 @@ impl Session {
     pub fn accept(&mut self, packet: &[u8]) -> bool {
         let prev = self.phase;
         let pending = self.pending;
+        let output = self.bps_output;
         self.cancel();
         if !pending || packet.len() > 48 || packet.len() % 4 != 0 {
             return false;
@@ -267,6 +306,7 @@ impl Session {
                     && (*lo, *hi) == token
                     && *id == self.last_request =>
             {
+                self.bps_output = output;
                 Phase::Open(h)
             }
             (Phase::Abort(h), [44, 0x102000a, op, lo, hi, 0, 0, 0, 0, 0, 0])
@@ -330,6 +370,56 @@ mod tests {
     }
     use super::*;
     use Stream::*;
+
+    #[test]
+    fn producer_fence_after_good_reply_only() {
+        let id = NonZeroU32::new(37).unwrap();
+        let other = NonZeroU32::new(38).unwrap();
+        let output = frames::Picture {
+            format: frames::Format::Nv12,
+            width: 1920,
+            height: 1080,
+            lines: 1088,
+            storage: raw::Plane {
+                object: 42,
+                iova: 0xf950_0000,
+                bytes: 4 << 20,
+                stride: 1920,
+            },
+        };
+        let mut input = output;
+        input.storage.iova += 4 << 20;
+        let mut out = [0; 52];
+        for (stream, _, op) in STREAMS {
+            for abort in [false, true] {
+                let mut s = configured(stream, op, false);
+                assert_eq!(s.bps_frame(0xc070_8000, id, output), op == 4);
+                if op != 4 {
+                    continue;
+                }
+                assert!(!s.take_bps_output(id, input));
+                s.command(&mut out).unwrap();
+                assert!(!s.take_bps_output(id, input));
+                if abort {
+                    assert!(s.abort());
+                    s.command(&mut out).unwrap();
+                    assert!(
+                        s.accept(&[44, 16908298, 3, LO, HI, 0, 0, 0, 0, 0, 0].as_flattened_bytes())
+                    );
+                } else {
+                    assert!(
+                        s.accept(&[40, 16908302, 2, LO, HI, 37, 0, 0, 0, 0].as_flattened_bytes())
+                    );
+                }
+                let mut alien = input;
+                alien.storage.object += 1;
+                assert!(!s.take_bps_output(id, alien));
+                assert!(!s.take_bps_output(other, input));
+                assert_eq!(s.take_bps_output(id, input), !abort);
+                assert!(!s.take_bps_output(id, input));
+            }
+        }
+    }
 
     fn configured(stream: Stream, op: u32, corrupt: bool) -> Session {
         let mut s = Session::new(stream, NonZeroU64::new(0x89abcdef01234567).unwrap());

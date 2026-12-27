@@ -48,6 +48,10 @@ fn put(out: &mut [u8], offset: usize, value: u32) {
 }
 
 impl Picture {
+    pub fn valid(self) -> bool {
+        self.planes().is_some()
+    }
+
     fn planes(self) -> Option<[u32; 2]> {
         let plane = self.storage;
         let bytes = if self.format == Format::P010 { 2 } else { 1 };
@@ -72,23 +76,32 @@ impl Picture {
         Some([plane.iova as u32, (plane.iova + luma) as u32])
     }
 
+    fn available(port: Port, config: &[u8], frame: &[u8]) -> bool {
+        let (image, buf, required) = port.offsets();
+        let cfg_size = if port == Port::BpsFull { 540 } else { 1028 };
+        config.len() >= cfg_size
+            && frame.len() == required
+            && config[image..image + 60]
+                .iter()
+                .chain(&frame[buf..buf + 16])
+                .all(|v| *v == 0)
+    }
+
     // Only fill unclaimed image slots. Leave other fields and opaque
     // target settings untouched, including on validation failure.
     pub fn project(self, port: Port, config: &mut [u8], frame: &mut [u8]) -> bool {
-        let Some([y, uv]) = self.planes() else {
+        let Some(planes) = self.planes() else {
             return false;
         };
-        let (image, buf, required) = port.offsets();
-        let cfg_size = if port == Port::BpsFull { 540 } else { 1028 };
-        if config.len() < cfg_size
-            || frame.len() != required
-            || config[image..image + 60]
-                .iter()
-                .chain(&frame[buf..buf + 16])
-                .any(|v| *v != 0)
-        {
+        if !Self::available(port, config, frame) {
             return false;
         }
+        self.write(port, planes, config, frame);
+        true
+    }
+
+    fn write(self, port: Port, [y, uv]: [u32; 2], config: &mut [u8], frame: &mut [u8]) {
+        let (image, buf, _) = port.offsets();
         put(config, image, self.format as u32);
         put(config, image + 4, self.width.into());
         put(config, image + 8, self.height.into());
@@ -98,7 +111,115 @@ impl Picture {
         }
         put(frame, buf, y);
         put(frame, buf + 4, uv);
-        true
+    }
+}
+
+// Project a single linear IPE frameset atomically. Inputs and outputs
+// share one IPE domain and cannot overlap, even through different objects.
+pub fn project_ipe(
+    request: NonZeroU32,
+    input: Picture,
+    display: Option<Picture>,
+    video: Option<Picture>,
+    config: &mut [u8],
+    frame: &mut [u8],
+) -> bool {
+    let ports = [
+        (Port::IpeInput, Some(input)),
+        (Port::IpeDisplay, display),
+        (Port::IpeVideo, video),
+    ];
+    if (display.is_none() && video.is_none())
+        || frame.len() != 4592
+        || frame[104..112].iter().any(|&byte| byte != 0)
+    {
+        return false;
+    }
+    let mut addresses = [[0; 2]; 3];
+    for (i, &(port, pic)) in ports.iter().enumerate() {
+        // An omitted port must have neither stale pointers nor geometry.
+        if !Picture::available(port, config, frame) {
+            return false;
+        }
+        let Some(pic) = pic else { continue };
+        let Some(planes) = pic.planes() else {
+            return false;
+        };
+        addresses[i] = planes;
+        for &(_, other) in &ports[..i] {
+            let Some(other) = other else { continue };
+            let end = |p: Picture| {
+                p.storage.iova + u64::from(p.storage.stride) * u64::from(p.lines) * 3 / 2
+            };
+            if pic.storage.object == other.storage.object
+                || (pic.storage.iova < end(other) && other.storage.iova < end(pic))
+            {
+                return false;
+            }
+        }
+    }
+    for ((port, picture), planes) in ports.into_iter().zip(addresses) {
+        if let Some(pic) = picture {
+            pic.write(port, planes, config, frame);
+        }
+    }
+    put(frame, 104, request.get());
+    put(frame, 108, 1);
+    true
+}
+
+#[test]
+fn reject_alias_or_partial_ipe_frameset() {
+    let pic = |object, iova| Picture {
+        format: Format::Nv12,
+        width: 1920,
+        height: 1080,
+        lines: 1088,
+        storage: Plane {
+            object,
+            iova,
+            bytes: 4 << 20,
+            stride: 1920,
+        },
+    };
+    let input = pic(1, 0xf950_0000);
+    let display = pic(2, 0xf990_0000);
+    let video = pic(3, 0xf9d0_0000);
+    let id = NonZeroU32::new(7).unwrap();
+    for invalid in [
+        pic(1, 0xf9d0_0000),
+        pic(2, 0xf9d0_0000),
+        pic(3, 0xf950_0004),
+        pic(3, 0xf990_0004),
+        pic(3, 0xffff_fffc),
+    ] {
+        let (mut config, mut frame) = ([0; 1028], [0; 4592]);
+        assert!(!project_ipe(
+            id,
+            input,
+            Some(display),
+            Some(invalid),
+            &mut config,
+            &mut frame
+        ));
+        assert_eq!((config, frame), ([0; 1028], [0; 4592]));
+    }
+    for (d, v) in [
+        (Some(display), Some(video)),
+        (Some(display), None),
+        (None, Some(video)),
+    ] {
+        let (mut config, mut frame) = ([0; 1028], [0; 4592]);
+        assert!(!project_ipe(id, input, None, None, &mut config, &mut frame));
+        frame[256] = 1;
+        assert!(!project_ipe(id, input, d, v, &mut config, &mut frame));
+        frame[256] = 0;
+        assert_eq!((config, frame), ([0; 1028], [0; 4592]));
+        assert!(project_ipe(id, input, d, v, &mut config, &mut frame));
+        assert_eq!(&frame[104..112], &[7, 0, 0, 0, 1, 0, 0, 0]);
+        let before = (config, frame);
+        assert!(!project_ipe(id, input, d, v, &mut config, &mut frame));
+        assert_eq!((config, frame), before);
     }
 }
 
