@@ -13,10 +13,6 @@
 #define HDMI_EOTF_TRADITIONAL_GAMMA_SDR 0
 #define HDMI_EOTF_SMPTE_ST2084 2
 
-struct dpu_crtc_state {
-	bool o82_bt2020;
-	bool o82_pq;
-};
 
 struct hdr_output_metadata {
 	unsigned int metadata_type;
@@ -43,11 +39,11 @@ struct device_node { bool available, hdr10; };
 struct device { struct device_node *of_node; };
 struct platform_device { struct device dev; };
 struct dpu_o82_profiles { bool loaded; };
-struct dpu_o82_color_input { int unused; };
+struct dpu_o82_color_input { int primaries; };
 struct dpu_o82_color {
 	struct dpu_o82_profiles profiles;
 	int lock;
-	bool hdr10;
+	bool hdr10, p3_edid, hdr_trial_only;
 };
 struct dpu_kms {
 	struct dpu_o82_color *o82_color;
@@ -76,7 +72,7 @@ static struct device_node *find_panel(const char *compatible)
 
 static bool of_property_read_bool(const struct device_node *node, const char *name)
 {
-	assert(!strcmp(name, "xiaomi,o82-static-hdr10"));
+	assert(!strcmp(name, "xiaomi,builtin-p3-edid"));
 	return node && node->hdr10;
 }
 
@@ -117,7 +113,8 @@ static int dpu_o82_profiles_input(const struct dpu_o82_profiles *profile,
 				  unsigned int wide, unsigned int pq,
 				  struct dpu_o82_color_input *input)
 {
-	assert(profile->loaded && wide == 1 && pq == 1 && input);
+	assert(profile->loaded && wide == pq && wide <= 1 && input);
+	input->primaries = O82_COLOR_P3;
 	return input_error;
 }
 
@@ -158,12 +155,14 @@ static void check_profile_init(void)
 	kms.o82_color = NULL;
 	o82_hdr10_trial = false;
 	o82_color_profile = NULL;
-	dpu.hdr10 = true;
-	assert(!dpu_o82_color_init(&kms) && kms.o82_color && kms.o82_color->hdr10);
+	panel36.hdr10 = true;
+	assert(!dpu_o82_color_init(&kms) && kms.o82_color && kms.o82_color->p3_edid && !kms.o82_color->hdr10);
 	dpu_o82_profiles_unload(&kms.o82_color->profiles);
 	devm_kfree(&pdev.dev, kms.o82_color);
 	kms.o82_color = NULL;
 	panel42.available = true;
+	panel36.hdr10 = false;
+	o82_color_profile = "standard_P3";
 	assert(dpu_o82_color_init(&kms) == -ENODEV && !kms.o82_color);
 }
 
@@ -192,31 +191,31 @@ static void check_edid(bool hdr10)
 
 int main(void)
 {
-	struct dpu_crtc_state crtc = { 0 };
+	struct o82_wire_format crtc = { 0 };
 	struct drm_connector_state conn = { 0 };
 	struct hdr_output_metadata metadata = {
 		.hdmi_metadata_type1.eotf = HDMI_EOTF_SMPTE_ST2084,
 	};
 	struct drm_property_blob blob = { sizeof(metadata), &metadata };
 
-	assert(!o82_wire_state(&crtc, &conn, false));
-	assert(!crtc.o82_bt2020 && !crtc.o82_pq);
+	assert(!o82_wire_state(&conn, false, &crtc));
+	assert(!crtc.bt2020 && !crtc.pq);
 	conn.hdr_output_metadata = &blob;
-	assert(o82_wire_state(&crtc, &conn, true) == -EOPNOTSUPP);
+	assert(o82_wire_state(&conn, true, &crtc) == -EOPNOTSUPP);
 	conn.colorspace = DRM_MODE_COLORIMETRY_BT2020_RGB;
-	assert(o82_wire_state(&crtc, &conn, false) == -EOPNOTSUPP);
-	assert(!o82_wire_state(&crtc, &conn, true));
-	assert(crtc.o82_bt2020 && crtc.o82_pq);
+	assert(o82_wire_state(&conn, false, &crtc) == -EOPNOTSUPP);
+	assert(!o82_wire_state(&conn, true, &crtc));
+	assert(crtc.bt2020 && crtc.pq);
 	blob.length--;
-	assert(o82_wire_state(&crtc, &conn, true) == -EINVAL);
+	assert(o82_wire_state(&conn, true, &crtc) == -EINVAL);
 	blob.length++;
 	metadata.hdmi_metadata_type1.eotf = 3;
-	assert(o82_wire_state(&crtc, &conn, true) == -EOPNOTSUPP);
+	assert(o82_wire_state(&conn, true, &crtc) == -EOPNOTSUPP);
 	metadata.hdmi_metadata_type1.eotf = HDMI_EOTF_TRADITIONAL_GAMMA_SDR;
-	assert(!o82_wire_state(&crtc, &conn, false));
-	assert(crtc.o82_bt2020 && !crtc.o82_pq);
+	assert(!o82_wire_state(&conn, false, &crtc));
+	assert(crtc.bt2020 && !crtc.pq);
 	metadata.metadata_type = 1;
-	assert(o82_wire_state(&crtc, &conn, true) == -EOPNOTSUPP);
+	assert(o82_wire_state(&conn, true, &crtc) == -EOPNOTSUPP);
 	check_edid(false);
 	check_edid(true);
 	check_profile_init();

@@ -112,6 +112,7 @@ fi
 if ((profiles)); then
     need_module usb_f_acm
     need_module usb_f_fs
+    need_module usb_f_uvc
     cp "$here/vm-usb-profiles.c" .
 fi
 wc -l modules.inc
@@ -119,6 +120,7 @@ cat > init.c <<'C'
 #define _GNU_SOURCE
 #include <fcntl.h>
 #include <stdio.h>
+#include <string.h>
 #include <sys/reboot.h>
 #include <sys/syscall.h>
 #include <sys/utsname.h>
@@ -144,6 +146,10 @@ int main(void)
     printf("Booted %s on %s\n", info.release, info.machine);
     for (unsigned int i = 0; i < sizeof(modules) / sizeof(modules[0]); i++) {
         const char *opts = "";
+#if PROFILES
+        if (!strcmp(modules[i], "/msm.ko"))
+            opts = "a732_ifpc_trial=0 o82_hdr10_trial=1 cliffs_wb_dnsc=1 o82_live_render_size=1 dp_dsc_adaptive_bpp=1 dp_mst_dsc_adaptive_bpp=0";
+#endif
 #if APPNODES
         if (!strcmp(modules[i], "/v4l2loopback.ko"))
             opts = "exclusive_caps=1";
@@ -230,6 +236,9 @@ if ((general)); then
 fi
 if ((profiles)); then
     grep -aF "PASS USB profiles" serial.log || { tail -40 serial.log; exit 1; }
+    grep -aF "PASS MSM display and GPU parameter readback" serial.log
+    grep -aF "PASS UVC configfs" serial.log
+    test "$(grep -acF "PASS UVC configfs" serial.log)" = 5
 fi
 grep -aF "Loaded /" serial.log
 test "$(grep -acF "Loaded /" serial.log)" = "$(wc -l <modules.inc)"
