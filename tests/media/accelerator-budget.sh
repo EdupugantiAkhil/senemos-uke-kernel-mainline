@@ -1,0 +1,58 @@
+#!/usr/bin/bash
+# SPDX-License-Identifier: GPL-2.0-only
+# Source with ../graphics-cadence/discharge-sample.sh inside an admitted
+# tablet test. Call sample_accelerator_budget during each steady workload.
+# Compare the two logs on the PC with this script baseline.tsv candidate.tsv.
+# The label identifies identical input, required output and display mode.
+# Validate output pixels, fences and delivery rate separately.
+accelerator_counters() {
+    local phase=$1 name p freq ticks extra
+    for name in policy0 policy3 policy7; do
+        p=/sys/devices/system/cpu/cpufreq/$name
+        while read -r freq ticks extra; do
+            [[ -z $extra && $freq =~ ^[1-9][0-9]*$ && $ticks =~ ^[0-9]+$ ]] || return 65
+            printf '%s %s %s000 %s\n' "$phase" "$name" "$freq" "$ticks"
+        done <"$p/stats/time_in_state" || return
+    done
+    awk -v phase="$phase" '
+        $NF=="time(ms)" {n=NF-2; for(i=1;i<=n;i++) f[i]=$(i+1);next}
+        $1=="Total" && $2=="transition" {done++;next}
+        n {
+            sub(/^[[:space:]]*[*]/," ")
+            if (NF!=n+2 || $1!=f[++count]":" || $NF!~/^[0-9]+$/) exit 65
+            print phase, "gpu", f[count], $NF
+        }
+        END {if (!n || count!=n || done!=1) exit 65}' \
+        /sys/class/devfreq/3d00000.qcom,kgsl-3d0/trans_stat
+}
+
+sample_accelerator_budget() (
+    set -euo pipefail
+    export LC_ALL=C
+    local label=$1 seconds=$2 boot light temp n
+    [[ $label =~ ^[a-z0-9._-]{1,64}$ && $seconds =~ ^[1-9][0-9]{1,3}$ ]]
+    (( seconds >= 30 && seconds <= 1800 ))
+    boot=$(sha256sum /proc/sys/kernel/random/boot_id)
+    light=/sys/class/backlight/uke-backlight/actual_brightness
+    temp=/sys/class/power_supply/qcom-battmgr-bat/temp
+    printf 'WINDOW %s %s %s %s %s\n' "$label" "${boot%% *}" "$(uname -r)" "$(getconf CLK_TCK)" "$seconds"
+    accelerator_counters START || exit
+    for ((n=0;n<=seconds;n++)); do
+        printf 'CONDITION %s %s\n' "$(<"$light")" "$(<"$temp")"
+        read_discharge_sample || exit
+        if (( n<seconds )); then sleep 1 || exit; fi
+    done
+    accelerator_counters STOP || exit
+    echo END
+)
+
+if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
+    set -euo pipefail
+    export LC_ALL=C
+    [[ $# == 2 && -f $1 && -f $2 && ! $1 -ef $2 ]]
+    here=$(dirname "$(realpath -e "$0")")
+    for log in "$@"; do
+        gawk -v max_gap_s=1.5 -f "$here/../graphics-cadence/integrate-discharge.awk" <"$log"
+    done
+    gawk -f "$here/accelerator-budget.awk" -- "$@"
+fi
