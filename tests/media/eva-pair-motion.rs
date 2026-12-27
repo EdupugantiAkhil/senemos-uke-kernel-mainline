@@ -6,7 +6,16 @@
 #![forbid(unsafe_code)]
 use std::io::{self, Read};
 
-fn report(text: &str, natural: bool) -> Option<(i32, f64)> {
+const TOLERANCE: f64 = 2.0;
+
+#[derive(Default)]
+struct ErrorStats {
+    peak: f64,
+    within: usize,
+    worst: (u32, u32),
+}
+
+fn measure(text: &str, natural: bool) -> Option<(i32, ErrorStats)> {
     let mut lines = text.lines();
     if lines.next()? != "init=0 stop=0 retained=0" || lines.next()? != "result=0 frames=2" {
         return None;
@@ -45,7 +54,7 @@ fn report(text: &str, natural: bool) -> Option<(i32, f64)> {
     }
     let sx = f64::from(width) / 640.0;
     let sy = f64::from(height) / 480.0;
-    let mut errors = [0.0f64; 2];
+    let mut errors = [ErrorStats::default(), ErrorStats::default()];
     // Fitted Codec2 centered transform, evaluated directly in the DME domain.
     // Independent luma matching on the pinned frames 0 and 3 leaves six
     // points with a mean absolute error margin of at least two levels.
@@ -70,15 +79,20 @@ fn report(text: &str, natural: bool) -> Option<(i32, f64)> {
             if !dx.is_finite() || !dy.is_finite() {
                 return None;
             }
-            for (peak, sign) in errors.iter_mut().zip([1., -1.]) {
-                *peak = peak.max((dx - sign * rx).abs()).max((dy - sign * ry).abs());
+            for (stats, sign) in errors.iter_mut().zip([1., -1.]) {
+                let error = (dx - sign * rx).abs().max((dy - sign * ry).abs());
+                stats.within += usize::from(error <= TOLERANCE);
+                if error > stats.peak {
+                    stats.peak = error;
+                    stats.worst = (x as u32, y as u32);
+                }
             }
         }
     }
     [1, -1]
         .into_iter()
         .zip(errors)
-        .find(|(_, error)| *error <= 2.)
+        .min_by(|(_, a), (_, b)| a.peak.total_cmp(&b.peak))
 }
 
 fn main() {
@@ -91,7 +105,15 @@ fn main() {
     let points = if natural { 6 } else { 9 };
     let mut text = String::new();
     if io::stdin().take(4097).read_to_string(&mut text).is_ok() && text.len() <= 4096 {
-        if let Some((direction, peak)) = report(&text, natural) {
+        if let Some((direction, stats)) = measure(&text, natural) {
+            let peak = stats.peak;
+            if peak > TOLERANCE {
+                eprintln!(
+                    "DME outside tolerance within={}/{points} direction={direction} max_axis_error_px={peak:.6} point={},{} tolerance_px={TOLERANCE}",
+                    stats.within, stats.worst.0, stats.worst.1
+                );
+                std::process::exit(1);
+            }
             println!("DME points={points} direction={direction} max_axis_error_px={peak:.6}");
             return;
         }
@@ -102,6 +124,10 @@ fn main() {
 
 #[test]
 fn validate_motion() {
+    fn report(text: &str, natural: bool) -> Option<(i32, f64)> {
+        let (direction, stats) = measure(text, natural)?;
+        (stats.peak <= TOLERANCE).then_some((direction, stats.peak))
+    }
     let sample = |dx: f64, dy: f64, scale: f64| {
         let mut s = String::from("init=0 stop=0 retained=0\nresult=0 frames=2\n");
         for frame in 0..2 {
@@ -121,6 +147,16 @@ fn validate_motion() {
     assert_eq!(report(&video, true), Some((1, 1.)));
     assert_eq!(report(&sample(4., 0.5, 1.), true), Some((-1, 1.)));
     assert!(report(&sample(-3., -0.5, 1.), true).is_none());
+    let (direction, stats) = measure(&sample(-3., -0.5, 1.), true).unwrap();
+    assert_eq!(
+        (direction, stats.within, stats.peak, stats.worst),
+        (1, 5, 3., (576, 64))
+    );
+    let (direction, stats) = measure(&sample(3., 0.5, 1.), true).unwrap();
+    assert_eq!(
+        (direction, stats.within, stats.peak, stats.worst),
+        (-1, 5, 3., (576, 64))
+    );
     assert!(report(&sample(0., 0., 1.), true).is_none());
     assert!(report(&video, false).is_none());
     assert!(report(&valid, true).is_none());

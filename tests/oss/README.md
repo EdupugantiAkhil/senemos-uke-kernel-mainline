@@ -128,6 +128,14 @@ for the eight functions and the redacted DMA and unmap formats. Do not
 enable `io_page_fault`. The reader verifies the order of reported events.
 Motion, delayed faults and power require separate checks.
 
+Build `tests/media/eva-pair-motion.rs` on the PC with `rustc --edition=2021`.
+Provide the paired 640x480 status records on standard input. Use the
+default for the translated test pattern and `--park-joy` only for the
+verified natural pair. An out-of-tolerance result reports the worst
+point and the number within two pixels on both axes for one consistent
+direction. Every reference point must pass. A malformed or failed
+request has no usable measurement.
+
 For a kernel with the flush handshake, add `-v drain=1` and include
 `uke_eva_vpu5_open_session`, `uke_eva_vpu5_start_dme`,
 `uke_eva_vpu5_submit_dme`, `uke_eva_vpu5_stop_dme`,
