@@ -47,6 +47,31 @@ sed -n '/^static const struct dpu_vbif_dynamic_ot_cfg sm7675_wb_ot_cfg\[\]/,/^};
 sed -n '/^static void _dpu_vbif_apply_dynamic_ot_limit(/,/^}/p;
         /^static u32 _dpu_vbif_get_ot_limit(/,/^}/p' "$driver" >> "$scratch/fixture.c"
 cat >> "$scratch/fixture.c" <<'C'
+static u32 previous;
+static u32 readback(struct dpu_hw_vbif *vbif, u32 xin_id, bool rd)
+{
+    assert(vbif->cap == &sm7675_vbif);
+    assert(xin_id == 6 || xin_id == 10);
+    assert(!rd);
+    return previous;
+}
+
+static void check_transition(struct dpu_hw_vbif *vbif, u32 client,
+                             u32 width, u32 height, u32 fps,
+                             bool standalone, u32 expected)
+{
+    struct dpu_vbif_set_ot_params request = {
+        .xin_id = client, .width = width, .height = height,
+        .frame_rate = fps, .is_wfd = standalone,
+    };
+
+    previous = 0;
+    assert(_dpu_vbif_get_ot_limit(vbif, &request) == expected);
+    previous = expected;
+    assert(_dpu_vbif_get_ot_limit(vbif, &request) == 0);
+    previous = expected == 32 ? 2 : 32;
+    assert(_dpu_vbif_get_ot_limit(vbif, &request) == expected);
+}
 int main(void)
 {
     struct dpu_hw_vbif vbif = { .cap = &sm7675_vbif };
@@ -71,6 +96,20 @@ int main(void)
     assert(_dpu_vbif_get_ot_limit(&vbif, &params) == 32);
     params.rd = true;
     assert(_dpu_vbif_get_ot_limit(&vbif, &params) == 40);
+
+    /* Actual writeback clients and repeated jobs with unchanged readback. */
+    vbif.ops.get_limit_conf = readback;
+    const u32 clients[] = {6, 10};
+    for (unsigned i = 0; i < ARRAY_SIZE(clients); ++i) {
+        u32 id = clients[i];
+        check_transition(&vbif, id, 1280, 720, 60, true, 2);
+        check_transition(&vbif, id, 1920, 1080, 60, true, 6);
+        check_transition(&vbif, id, 1920, 1200, 60, true, 16);
+        check_transition(&vbif, id, 3200, 2136, 60, true, 16);
+        check_transition(&vbif, id, 3200, 2136, 144, true, 32);
+        check_transition(&vbif, id, 1280, 720, 60, false, 32);
+        check_transition(&vbif, id, 3200, 2136, 60, false, 32);
+    }
     puts("PASS: Cliffs writeback rate boundaries, concurrent default and retained read limit");
 }
 C
