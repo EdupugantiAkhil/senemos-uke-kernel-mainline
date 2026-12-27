@@ -8,7 +8,15 @@ awk '
     key=$0
     sub(/^# /,"",key)
     sub(/[ =].*/,"",key)
-    if (FNR==NR) { wanted[key]=$0; next }
+    if (FNR==NR) {
+        wanted[key]=$0
+        # Kconfig derives these NAT helpers from their conntrack modules.
+        if (key ~ /^CONFIG_NF_CONNTRACK_(FTP|H323|IRC|PPTP|SIP|TFTP)$/) {
+            sub(/_CONNTRACK_/, "_NAT_", key)
+            wanted[key]=key "=m"
+        }
+        next
+    }
     if (key in wanted && (seen[key]++ || $0 != wanted[key])) {
         print "Invalid or duplicate setting", key > "/dev/stderr"
         bad=1
