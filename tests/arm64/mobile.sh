@@ -19,7 +19,7 @@ for option in CPU_FREQ_TIMES UID_SYS_STATS RT_SOFTIRQ_AWARE_SCHED NET_APF \
     LRU_GEN LRU_GEN_ENABLED SCHED_PROXY_EXEC PM_USERSPACE_AUTOSLEEP \
     ZRAM_ANDROID_IOCTL ZRAM_WRITEBACK DMABUF_HEAPS_SYSTEM_MOBILE ANDROID_WRAPFD \
     GCMA PAGE_PINNER FUSE_BPF ANDROID_USB_CONFIGFS_F_ACC ANDROID_USB_CONFIGFS_UEVENT \
-    PTSHARE HUGETLB_PAGE HUGETLB_PMD_PAGE_TABLE_SHARING MODULE_SIG_FORCE; do
+    F2FS_FS SCHED_PELT_MULTIPLIER PM_QOS_CPU_SYSTEM_WAKEUP PTSHARE HUGETLB_PAGE HUGETLB_PMD_PAGE_TABLE_SHARING MODULE_SIG_FORCE; do
     grep -Fxq "CONFIG_$option=y" "$image_dir/config" ||
         { echo "Missing built-in option $option" >&2; exit 1; }
 done
@@ -67,7 +67,8 @@ mkdir -p linux/netfilter
 cp "$kernel"/include/uapi/linux/netfilter/xt_IDLETIMER.h linux/netfilter/
 clang --target=aarch64-redhat-linux --sysroot="$SENEMOS_ARM64_ROOT" -fuse-ld=lld \
     -static -Wall -Wextra -Werror -O2 -I. "$source_dir/mobile.c" -o root/sbin/init
-truncate -s 64M backing.raw
+truncate -s 160M backing.raw
+mkfs.f2fs -f -q backing.raw
 truncate -s 224M system.raw
 sfdisk -q --sector-size 4096 system.raw <<'GPT'
 label: gpt

@@ -608,6 +608,25 @@ static void dm_test(void)
 	puts("PASS DM target registry");
 }
 
+static void freeze_during_lookup(void)
+{
+	struct itimerspec spec = { .it_value = { .tv_sec = 3 } };
+	int timer = timerfd_create(CLOCK_BOOTTIME_ALARM, TFD_CLOEXEC);
+	int state = open("/sys/power/state", O_WRONLY);
+	char *stats;
+
+	CHECK(timer >= 0 && state >= 0);
+	CHECK(!timerfd_settime(timer, 0, &spec, NULL));
+	CHECK(write(state, "freeze", 6) == 6);
+	close(timer);
+	close(state);
+	stats = read_text("/sys/kernel/wakeup_reasons/sleep_stats");
+	printf("FUSE sleep %s", stats);
+	CHECK(strstr(stats, "attempts=3 aborts=1 short_sleeps=0 "));
+	CHECK(strstr(stats, "same_irq=2"));
+	puts("PASS suspend and repeated RTC wake during pending FUSE lookup");
+}
+
 static void fuse_test(void)
 {
 	struct bpf_insn insns[] = {
@@ -708,6 +727,9 @@ static void fuse_test(void)
 		case FUSE_FORGET:
 			continue;
 		case FUSE_LOOKUP:
+			if (strstr(read_text("/sys/kernel/wakeup_reasons/sleep_stats"),
+				   "attempts=2 "))
+				freeze_during_lookup();
 			resp.u.entry.nodeid = 2;
 			resp.u.entry.attr = fa;
 			resp.u.entry.entry_valid = resp.u.entry.attr_valid = 60;
@@ -756,6 +778,8 @@ static void swap_test(void)
 	CHECK(ioctl(fd, ZRAM_ANDROID_IOC_GET_VERSION) == ZRAM_ANDROID_IOC_VERSION);
 	CHECK(ioctl(fd, ZRAM_ANDROID_IOC_PROCESS_PREFETCH, &pf) < 0 && errno == ENODEV);
 	close(fd);
+	put("/sys/block/zram0/recomp_algorithm", "algo=zstd priority=1");
+	CHECK(strstr(read_text("/sys/block/zram0/recomp_algorithm"), "[zstd]"));
 	put("/sys/block/zram0/backing_dev", scratch_disk());
 	put("/sys/block/zram0/disksize", "33554432");
 	fd = open("/dev/zram0", O_RDWR);
@@ -774,6 +798,9 @@ static void swap_test(void)
 		p[i] = i / 4096 % 251 + 1;
 	CHECK(!madvise(p, bytes, MADV_PAGEOUT));
 	usleep(150000);
+	put("/sys/block/zram0/idle", "all");
+	put("/sys/block/zram0/recompress", "type=idle priority=1 max_pages=16");
+	puts("PASS bounded idle zram recompression request");
 	wb.start_addr = (uintptr_t)p;
 	wb.size = 65536;
 	CHECK(!ioctl(fd, ZRAM_ANDROID_IOC_PROCESS_RANGE_WRITEBACK, &wb));
@@ -834,6 +861,53 @@ static void apf(void)
 	puts("PASS net-apf rejects unsupported NIC");
 }
 
+static void daily_scheduler(void)
+{
+	const char *path = "/proc/sys/kernel/sched_pelt_multiplier";
+	int fd, latency = 125, effective;
+
+	CHECK(atoi(read_text(path)) == 1);
+	put(path, "2");
+	fd = open(path, O_WRONLY);
+	CHECK(fd >= 0 && write(fd, "3", 1) == -1 && errno == EINVAL);
+	close(fd);
+	CHECK(atoi(read_text(path)) == 2);
+	put(path, "4");
+	CHECK(atoi(read_text(path)) == 4);
+	usleep(20000);
+	put(path, "1");
+	fd = open("/dev/cpu_wakeup_latency", O_RDWR);
+	CHECK(fd >= 0 && write(fd, &latency, sizeof(latency)) == sizeof(latency));
+	CHECK(read(fd, &effective, sizeof(effective)) == sizeof(effective));
+	CHECK(effective >= 0 && effective <= latency);
+	latency = -2;
+	CHECK(write(fd, &latency, sizeof(latency)) == -1 && errno == EINVAL);
+	close(fd);
+	puts("PASS PELT live updates, invalid input and wake latency QoS");
+}
+
+static void dma_usage(void)
+{
+	struct dma_heap_allocation_data alloc = { .len = 4096, .fd_flags = O_RDWR };
+	const char *path = "/proc/self/dmabuf";
+	int h = open("/dev/dma_heap/system", O_RDWR), other;
+	void *map;
+
+	CHECK(h >= 0 && !strcmp(read_text(path), "buffers=0 bytes=0\n"));
+	CHECK(!ioctl(h, DMA_HEAP_IOCTL_ALLOC, &alloc));
+	other = dup(alloc.fd);
+	map = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, alloc.fd, 0);
+	CHECK(other >= 0 && map != MAP_FAILED);
+	CHECK(!strcmp(read_text(path), "buffers=1 bytes=4096\n"));
+	close(other);
+	close(alloc.fd);
+	CHECK(!strcmp(read_text(path), "buffers=1 bytes=4096\n"));
+	CHECK(!munmap(map, 4096));
+	CHECK(!strcmp(read_text(path), "buffers=0 bytes=0\n"));
+	close(h);
+	puts("PASS DMA buffer accounting across descriptors, aliases and mappings");
+}
+
 static void test_sleep(void)
 {
 	struct itimerspec spec = { .it_value = { .tv_nsec = 700000000 } };
@@ -850,6 +924,8 @@ static void test_sleep(void)
 	reason = read_text("/sys/kernel/wakeup_reasons/last_resume_reason");
 	printf("Abort record %s\n", reason);
 	CHECK(strstr(reason, "Abort:"));
+	reason = read_text("/sys/kernel/wakeup_reasons/sleep_stats");
+	CHECK(strstr(reason, "attempts=1 aborts=1") && strstr(reason, "retry_streak=1 "));
 	sleep(1);
 	count = atoi(read_text("/sys/power/wakeup_count"));
 	snprintf(value, sizeof(value), "%d", count);
@@ -861,6 +937,12 @@ static void test_sleep(void)
 	reason = read_text("/sys/kernel/wakeup_reasons/last_resume_reason");
 	printf("IRQ record %s\n", reason);
 	CHECK(strstr(reason, "rtc-pl031"));
+	reason = read_text("/sys/kernel/wakeup_reasons/sleep_stats");
+	printf("Sleep totals %s", reason);
+	CHECK(strstr(reason, "attempts=2 aborts=1 short_sleeps=0 "));
+	CHECK(strstr(reason, "retry_streak=0 ") && strstr(reason, "same_irq=1"));
+	CHECK(!strstr(reason, "last_sleep_ns=0 ") && !strstr(reason, "suspend_peak_ns=0 "));
+	CHECK(!strstr(reason, "resume_peak_ns=0 "));
 	CHECK(atof(read_text("/sys/kernel/wakeup_reasons/last_suspend_time")) > 0);
 	close(timer);
 	close(state);
@@ -904,6 +986,35 @@ static void read_ahead(void)
 	CHECK(!unlink("/probe"));
 	puts("PASS VMA boundary and UID background write plus fsync");
 }
+/* Only the disposable, serial-checked scratch disk is reused for swap. */
+static void flash_sleep(void)
+{
+	const char *disk = scratch_disk();
+	char block[4096] = { 42 };
+	int fd;
+
+	CHECK(!mkdir("/flash", 0700));
+	CHECK(!mount(disk, "/flash", "f2fs", 0, "background_gc=on,discard"));
+	fd = open("/flash/record", O_CREAT | O_RDWR, 0600);
+	CHECK(fd >= 0);
+	for (int i = 0; i < 1024; i++)
+		CHECK(write(fd, block, sizeof(block)) == sizeof(block));
+	CHECK(!fsync(fd));
+	CHECK(!ftruncate(fd, 4096));
+	CHECK(!fsync(fd));
+	close(fd);
+	test_sleep();
+	CHECK(!umount("/flash"));
+	CHECK(!mount(disk, "/flash", "f2fs", MS_RDONLY, NULL));
+	fd = open("/flash/record", O_RDONLY);
+	memset(block, 0, sizeof(block));
+	CHECK(fd >= 0 && read(fd, block, sizeof(block)) == sizeof(block));
+	CHECK(block[0] == 42 && !read(fd, block, sizeof(block)));
+	close(fd);
+	CHECK(!umount("/flash"));
+	puts("PASS F2FS suspend, truncate and read-only remount");
+}
+
 int main(void)
 {
 	struct utsname uts;
@@ -945,17 +1056,20 @@ int main(void)
 	CHECK(!mkdir("/sys/kernel/config/usb_gadget/test/functions/accessory.test", 0755));
 	CHECK(!rmdir("/sys/kernel/config/usb_gadget/test/functions/accessory.test"));
 	CHECK(!rmdir("/sys/kernel/config/usb_gadget/test"));
+	daily_scheduler();
+	dma_usage();
 	heap("/dev/dma_heap/system");
 	heap("/dev/dma_heap/system-uncached");
+	flash_sleep();
 	swap_test();
 	reserve_test();
 	monitor_test();
 	dm_test();
 	netfilter_test();
 	fuse_test();
+	CHECK(strstr(read_text("/sys/kernel/wakeup_reasons/sleep_stats"), "attempts=3 "));
 	ptshare_test();
 	huge_test();
-	test_sleep();
 	puts("PASS mobile");
 	reboot(RB_POWER_OFF);
 	return 1;

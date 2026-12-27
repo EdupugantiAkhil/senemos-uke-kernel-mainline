@@ -6,6 +6,7 @@
 #include <stdio.h>
 #include <string.h>
 
+typedef uint8_t u8;
 typedef uint64_t u64;
 typedef uint32_t u32;
 typedef unsigned int cpumask_t;
@@ -40,6 +41,7 @@ static bool hotplug_locked, in_callback;
 #define __cpumask_set_cpu(cpu, mask) (*(mask) |= 1U << (cpu))
 #define cpumask_weight(mask) __builtin_popcount(*(mask))
 #define cpumask_first(mask) __builtin_ctz(*(mask))
+#define cpumask_equal(a, b) (*(a) == *(b))
 #define cpumask_empty(mask) (!*(mask))
 #define for_each_cpu(id, mask) for_each_cpu_and(id, mask, mask)
 #define msecs_to_jiffies(ms) (ms)
@@ -134,11 +136,13 @@ static int uke_memlat_commit(struct uke_memlat *p, const u32 vote[2])
 	return 0;
 }
 
+static unsigned int last_delay;
 static void queue_delayed_work(struct workqueue_struct *queue, struct delayed_work *work,
 			       unsigned int delay)
 {
 	assert(hotplug_locked && state.lock.held && !state.suspended);
-	assert(queue == state.queue && work == &state.work && delay == 8);
+	assert(queue == state.queue && work == &state.work && delay == (state.quiet_samples == 8 ? 16 : 8));
+	last_delay = delay;
 	queues++;
 }
 
@@ -282,6 +286,18 @@ int main(void)
 	state.suspended = true;
 	sample();
 	assert(state.samples == 9);
+	setup(1);
+	profile = UKE_SAVER;
+	state.monitors = 0;
+	for (int i = 0; i < 8; i++) {
+		sample();
+		assert(last_delay == 8);
+	}
+	sample();
+	assert(last_delay == 16 && state.reduced_polls == 1);
+	state.monitors = 2;
+	sample();
+	assert(last_delay == 8 && state.vote[0] && !state.quiet_samples);
 	puts("MEMLAT worker passed 256 masks, eight callback orders, partial reads, multiplexing, missing events, hotplug, profiles and suspend");
 	return 0;
 }
