@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 // One test slot shared by standalone WB2 and an admitted Iris OUTPUT queue.
 // Caller owns dedicated DRM and V4L2 file descriptions, serializes the slot,
-// checks returned mode/crop, and drains both engines before closing the fds.
+// checks the returned mode and drains both engines before closing the fds.
 // Lifetime is one queue allocation. No CPU mapping of the image.
 #pragma once
 #include <cerrno>
@@ -74,6 +74,14 @@ public:
         if (f.pixelformat != V4L2_PIX_FMT_NV12 || f.num_planes != 1 ||
             f.width != stride || f.height != lines ||
             f.plane_fmt[0].bytesperline != stride || f.plane_fmt[0].sizeimage != length)
+            return false;
+        // G_FMT describes the padded allocation. A 1088-line surface
+        // alone cannot tell us whether Iris will encode 1080 or 1088.
+        v4l2_selection crop{};
+        crop.type = V4L2_BUF_TYPE_VIDEO_OUTPUT;
+        crop.target = V4L2_SEL_TGT_CROP;
+        if (!Io::call(iris, VIDIOC_G_SELECTION, &crop) ||
+            crop.r.left || crop.r.top || crop.r.width != w || crop.r.height != h)
             return false;
         v4l2_plane plane{};
         auto buf = output(plane);

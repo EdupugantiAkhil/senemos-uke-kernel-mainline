@@ -14,9 +14,11 @@ struct Mock {
     static inline uint32_t width, height, bytes, stride, lines;
     static inline v4l2_buffer done;
     static inline bool shortBuffer, busy;
+    static inline unsigned badCrop;
     static void reset(uint32_t w, uint32_t h) {
         fail = drops = queued = removed = closed = 0;
         shortBuffer = busy = false;
+        badCrop = 0;
         result = 1;
         width = w;
         height = h;
@@ -39,6 +41,17 @@ struct Mock {
             f.width = f.plane_fmt[0].bytesperline = stride;
             f.height = lines;
             f.plane_fmt[0].sizeimage = bytes;
+            break;
+        }
+        case VIDIOC_G_SELECTION: {
+            auto &crop = *static_cast<v4l2_selection *>(arg);
+            assert(fd == 4 && crop.type == V4L2_BUF_TYPE_VIDEO_OUTPUT);
+            assert(crop.target == V4L2_SEL_TGT_CROP);
+            crop.r = {0, 0, width, height};
+            if (badCrop == 1) crop.r.height = lines;
+            if (badCrop == 2) crop.r.width -= 2;
+            if (badCrop == 3) crop.r.left = 2;
+            if (badCrop == 4) crop.r.top = 2;
             break;
         }
         case VIDIOC_QUERYBUF: {
@@ -147,7 +160,14 @@ void refuse(unsigned long fail, int result, int fence) {
 int main() {
     replay(1920,1080);
     replay(3840,2160);
-    const unsigned long ops[] = {VIDIOC_G_FMT, VIDIOC_QUERYBUF, VIDIOC_EXPBUF,
+    for (unsigned bad = 1; bad <= 4; ++bad) {
+        Mock::reset(1920,1080);
+        Slot mismatched(3,4,2);
+        Mock::badCrop = bad;
+        assert(!mismatched.prepare(1920,1080) && !Mock::drops);
+        assert(!mismatched.begin() && mismatched.retire(true,true));
+    }
+    const unsigned long ops[] = {VIDIOC_G_FMT, VIDIOC_G_SELECTION, VIDIOC_QUERYBUF, VIDIOC_EXPBUF,
         DRM_IOCTL_PRIME_FD_TO_HANDLE, DRM_IOCTL_MODE_ADDFB2, SYNC_IOC_FILE_INFO, VIDIOC_QBUF};
     for (auto op : ops)
         refuse(op,1,8);

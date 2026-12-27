@@ -8,7 +8,7 @@ template class uke::IrisWbQueue<3, uke::DeviceIo>;
 
 namespace {
 struct Mock {
-    static inline uint32_t width, height, bytes, at;
+    static inline uint32_t width, height, visible, bytes, at;
     static inline unsigned imports, exports, queued, dropped, removed, closed;
     static inline bool fb[3], gem[3], busy[3];
     static inline v4l2_buffer output[3];
@@ -18,6 +18,7 @@ struct Mock {
         for (int i = 0; i < 3; i++)
             assert(!fb[i] && !gem[i]);
         width = w;
+        visible = h;
         height = (h + 31) / 32 * 32;
         bytes = (width * height * 3 / 2 + 4095) / 4096 * 4096;
         failFb = failRemove = failClose = -1;
@@ -36,6 +37,13 @@ struct Mock {
             f.num_planes = 1;
             f.pixelformat = V4L2_PIX_FMT_NV12;
             f.plane_fmt[0].sizeimage = bytes;
+            break;
+        }
+        case VIDIOC_G_SELECTION: {
+            auto &crop = *static_cast<v4l2_selection *>(arg);
+            assert(fd == 4 && crop.type == V4L2_BUF_TYPE_VIDEO_OUTPUT);
+            assert(crop.target == V4L2_SEL_TGT_CROP);
+            crop.r = {0, 0, width, visible};
             break;
         }
         case VIDIOC_QUERYBUF: {
