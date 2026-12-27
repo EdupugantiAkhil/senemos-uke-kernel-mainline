@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
-//! PC-only calculation for the OFExt sizing query. No descriptors or firmware commands.
+//! Offline OFExt sizing and frame inspection. No device or firmware access.
 #![forbid(unsafe_code)]
+use std::io::Read;
 fn persist2(w: u32, h: u32) -> Option<u32> {
     if !(128..=1920).contains(&w) || w % 4 != 0 || !(128..=1440).contains(&h) || h % 8 != 0 {
         return None;
@@ -67,31 +68,145 @@ fn requirements(w: u32, h: u32) -> Option<[(u32, u32); 13]> {
     ])
 }
 
+// Single pass, linear NV12 at half scale, confidence and SLIC enabled.
+// GME and SLIC are mutually exclusive. Source and reference contexts
+// alternate between frames and have identical sizes. Persist2 is separate.
+const FRAME_HEADER: usize = 16 * 4;
+const DESCRIPTOR: usize = 11 * 4;
+const FRAME_BYTES: usize = FRAME_HEADER + 13 * DESCRIPTOR;
+const FRAME_ROLES: [(&str, Option<u32>); 13] = [
+    ("frame-config", Some(66)),
+    ("config-data", Some(67)),
+    ("frame-data", Some(68)),
+    ("source-context", Some(3)),
+    ("reference-context", Some(28)),
+    ("reference", Some(4)),
+    ("source", Some(2)),
+    ("external-motion", None),
+    ("flow", Some(48)),
+    ("confidence", Some(47)),
+    ("slic", Some(46)),
+    ("gme-8x8", None),
+    ("gme-32x32", None),
+];
+
+fn frame_sizes(layout: &[(u32, u32); 13]) -> [u32; 13] {
+    FRAME_ROLES.map(|(_, id)| match id {
+        Some(id) => layout.iter().find(|entry| entry.0 == id).unwrap().1,
+        None => 0,
+    })
+}
+
+// Inspect a single pre-mapping command. Never dereference or print handles.
+// Require exact lengths and zero offsets for this profile. A matching
+// declaration cannot establish the backing storage or its contents.
+fn check_frame(packet: &[u8], layout: &[(u32, u32); 13]) -> bool {
+    if packet.len() != FRAME_BYTES {
+        return false;
+    }
+    let word = |i| u32::from_le_bytes(packet[i..i + 4].try_into().unwrap());
+    if word(0) != FRAME_BYTES as u32 || word(4) != 0x0401_105a {
+        return false;
+    }
+    frame_sizes(layout).iter().enumerate().all(|(i, &need)| {
+        let pos = FRAME_HEADER + DESCRIPTOR * i;
+        word(pos + 4) == need && word(pos + 8) == 0 && (need == 0 || word(pos) <= i32::MAX as u32)
+    })
+}
+
 fn main() {
     let mut args = std::env::args().skip(1);
     let value = match (args.next(), args.next(), args.next(), args.next()) {
-        (Some(w), Some(h), option, None) if option.as_deref().is_none_or(|s| s == "--nv12") => w
-            .parse()
-            .ok()
-            .zip(h.parse().ok())
-            .and_then(|(w, h)| Some((persist2(w, h)?, requirements(w, h)?, option.is_some()))),
+        (Some(w), Some(h), option, None)
+            if matches!(
+                option.as_deref(),
+                None | Some("--nv12" | "--frame" | "--check-frame")
+            ) =>
+        {
+            w.parse()
+                .ok()
+                .zip(h.parse().ok())
+                .and_then(|(w, h)| Some((persist2(w, h)?, requirements(w, h)?, option)))
+        }
         _ => None,
     };
     if let Some((n, layout, detail)) = value {
+        if detail.as_deref() == Some("--check-frame") {
+            let mut packet = Vec::new();
+            if std::io::stdin()
+                .take(FRAME_BYTES as u64 + 1)
+                .read_to_end(&mut packet)
+                .is_err()
+                || !check_frame(&packet, &layout)
+            {
+                eprintln!("unexpected OFExt frame header or buffer layout");
+                std::process::exit(1);
+            }
+            println!("matched OFExt single-pass descriptor layout");
+            return;
+        }
         println!("ofext_persist2_bytes={n}");
         println!("ofext_session_persist2_bytes={}", layout[0].1);
-        if detail {
+        if detail.as_deref() == Some("--nv12") {
             for (id, bytes) in layout {
                 println!("id={id} bytes={bytes} alignment=4096");
+            }
+        } else if detail.as_deref() == Some("--frame") {
+            for (i, bytes) in frame_sizes(&layout).into_iter().enumerate() {
+                let offset = FRAME_HEADER + i * DESCRIPTOR;
+                println!(
+                    "slot={i} offset={offset} role={} bytes={bytes}",
+                    FRAME_ROLES[i].0
+                );
             }
         }
     } else {
         eprintln!(
-            "expected OFExt width 128..1920 in steps of 4 and height 128..1440 in steps of 8 [--nv12]"
+            "expected OFExt width 128..1920 in steps of 4 and height 128..1440 in steps of 8 [--nv12|--frame|--check-frame]"
         );
         std::process::exit(2);
     }
 }
+#[test]
+fn check_single_pass_frame() {
+    // Declared descriptor lengths in the 1080p confidence + SLIC profile.
+    let sizes: [u32; 13] = [
+        128, 1840, 24, 282624, 282624, 3133440, 3133440, 0, 2073600, 552960, 552960, 0, 0,
+    ];
+    let layout = requirements(1920, 1080).unwrap();
+    let mut packet = [0u8; 636];
+    packet[..8].copy_from_slice(&[0x7c, 2, 0, 0, 0x5a, 0x10, 1, 4]);
+    for (i, bytes) in sizes.iter().enumerate() {
+        let pos = 64 + i * 44;
+        packet[pos + 4..pos + 8].copy_from_slice(&bytes.to_le_bytes());
+    }
+    assert!(check_frame(&packet, &layout));
+    for i in 0..packet.len() {
+        assert!(!check_frame(&packet[..i], &layout));
+    }
+    assert!(!check_frame(&[packet.as_slice(), &[0]].concat(), &layout));
+    for i in 0..8 {
+        let mut bad = packet;
+        bad[i] ^= 1;
+        assert!(!check_frame(&bad, &layout));
+    }
+    for (i, bytes) in sizes.iter().enumerate() {
+        let pos = 64 + i * 44;
+        let mut bad = packet;
+        bad[pos + 4] ^= 1;
+        assert!(!check_frame(&bad, &layout));
+        if *bytes > 0 {
+            bad = packet;
+            bad[pos..pos + 4].fill(0xff);
+            assert!(!check_frame(&bad, &layout));
+            bad = packet;
+            bad[pos + 8] = 4;
+            assert!(!check_frame(&bad, &layout));
+        }
+    }
+    assert!(!check_frame(&packet, &requirements(640, 480).unwrap()));
+}
+
 #[test]
 fn nv12_half_scale_requirements() {
     let entries = requirements(1920, 1080).unwrap();
