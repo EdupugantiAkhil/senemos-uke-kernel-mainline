@@ -218,6 +218,17 @@ with status 1 and no output. This mode spends additional CPU time on luma
 samples. It cannot estimate dense flow, retain perspective or accept
 DMA-BUF input.
 
+### Estimate local movement
+
+Use `eva-motion 640 480 --sparse-flow < pair.nv12` with packed input.
+The header gives the frame dimensions and point count. Each subsequent
+line has four integers `x y dx dy`. The current pixel (x, y) matches
+the reference pixel (x + dx, y + dy). The CPU refines up to 48 hardware
+predictions and searches in reverse to check each match within one
+pixel. Omitted points have no reliable estimate. The client returns
+an error if all points are omitted. This mode does not issue OFExt
+commands or provide per-pixel optical flow.
+
 ### Identify the raw matrix convention
 
 Build `tests/media/eva-shear.rs` on the PC with `rustc --edition=2021`.

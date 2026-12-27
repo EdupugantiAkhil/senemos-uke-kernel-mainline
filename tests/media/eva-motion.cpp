@@ -61,13 +61,14 @@ int main(int argc, char **argv)
 	uke_eva_motion r{};
 	const bool pixels = argc > 3 && !std::strcmp(argv[argc-1], "--pixels");
 	const bool translation = argc == 4 && !std::strcmp(argv[3], "--translation");
-	const int count = argc - int(pixels || translation);
+	const bool sparse = argc == 4 && !std::strcmp(argv[3], "--sparse-flow");
+	const int count = argc - int(pixels || translation || sparse);
 	const bool shared = count == 6 && !std::strcmp(argv[3], "--dmabuf");
 	if ((count != 3 && !shared) || !dimension(argv[1], r.width) || !dimension(argv[2], r.height) ||
 	    !((r.width == 640 && r.height == 480) || (r.width == 1280 && r.height == 720) ||
 	      (r.width == 1920 && r.height == 1080) || (r.width == 3840 && r.height == 2160))) {
 		std::fputs("usage: eva-motion WIDTH HEIGHT [--dmabuf REF_FD CURRENT_FD] [--pixels]\n"
-			   "       eva-motion WIDTH HEIGHT --translation < packed.nv12\n", stderr);
+			   "       eva-motion WIDTH HEIGHT (--translation | --sparse-flow) < packed.nv12\n", stderr);
 		return 2;
 	}
 	unsigned long cmd = UKE_EVA_ESTIMATE_MOTION;
@@ -122,9 +123,22 @@ int main(int argc, char **argv)
 	bool valid = (r.flags & 1) && r.domain_width && r.domain_height && h[8] != 0;
 	for (double v : h)
 		valid &= std::isfinite(v);
-	if (!valid || ((pixels || translation) && !to_pixels(r, h))) {
+	if (!valid || ((pixels || translation || sparse) && !to_pixels(r, h))) {
 		std::fputs("invalid motion result\n", stderr);
 		return 1;
+	}
+	if (sparse) {
+		const auto flow = eva::sparse_flow(frames, r.width, r.height, h);
+		if (!flow.count) {
+			std::fputs("no consistent DME-guided vectors\n", stderr);
+			return 1;
+		}
+		std::printf("sparse=%ux%u points=%d\n", r.width, r.height, flow.count);
+		for (int i = 0; i < flow.count; i++) {
+			const auto &p = flow.points[i];
+			std::printf("%d %d %d %d\n", p.x, p.y, p.dx, p.dy);
+		}
+		return std::fflush(stdout) || std::ferror(stdout) ? 1 : 0;
 	}
 	if (translation) {
 		const auto fit = eva::translation(frames, r.width, r.height, h);

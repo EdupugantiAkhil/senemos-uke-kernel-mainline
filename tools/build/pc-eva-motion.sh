@@ -71,12 +71,19 @@ for cxx in g++ clang++; do
     test "$(cat out)" = 'pixels=640x480 flags=00000001 0.921875 0.5 63 -0.05859375 1 -26.75 0.000244140625 0 1.078125'
     EVA_CASE=translated ./client 640 480 --translation <translated >out
     test "$(cat out)" = 'translation=640x480 dx=-14 dy=-10 support=48/48'
+    EVA_CASE=translated ./client 640 480 --sparse-flow <translated >out
+    grep -Fxq 'sparse=640x480 points=48' out
+    awk 'NR>1 && (NF!=4 || $3!=-14 || $4!=-10) {bad=1} END{exit bad || NR!=49}' out
+    client_failure 2 no-open pair 640 480 --dmabuf 3 4 --sparse-flow
+    client_failure 1 success pair 640 480 --sparse-flow
+    client_failure 1 denied translated 640 480 --sparse-flow
     client_failure 2 no-open pair 640 480 --dmabuf 3 4 --translation
     client_failure 2 no-open pair 640 480 --pixels --translation
     client_failure 1 success pair 640 480 --translation
     client_failure 1 denied translated 640 480 --translation
     for mode in failure invalid domain nan divisor crossing overflow; do
         client_failure 1 "$mode" pair 640 480 --translation
+        client_failure 1 "$mode" pair 640 480 --sparse-flow
     done
     client_failure 2 no-open pair 640 480 --unknown
     client_failure 1 crossing pair 640 480 --pixels

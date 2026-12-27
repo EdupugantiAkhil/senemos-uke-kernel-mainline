@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Optional integer translation for packed input. The hardware homography
+// Optional motion refinement for packed input. The hardware homography
 // predicts reference coordinates for each point in the current picture.
 #pragma once
 #include <algorithm>
@@ -14,12 +14,21 @@ struct Translation {
 	int support, matches;
 };
 
-inline std::optional<Translation> translation(const std::vector<unsigned char> &frames,
-					    int width, int height, const double (&h)[9])
+struct MotionPoint { int x, y, dx, dy; };
+struct SparseFlow {
+	static constexpr int cols = 8, rows = 6;
+	std::array<MotionPoint, cols * rows> points{};
+	int count = 0;
+};
+
+namespace detail {
+inline std::optional<Translation> estimate(const std::vector<unsigned char> &frames,
+					  int width, int height, const double (&h)[9],
+					  SparseFlow *flow)
 {
 	constexpr int radius = 6, side = 2 * radius + 1;
 	constexpr int half = 8, samples = 16 * 8;
-	constexpr int cols = 8, rows = 6;
+	constexpr int cols = SparseFlow::cols, rows = SparseFlow::rows;
 	if (width < 640 || width > 3840 || height < 480 || height > 2160 ||
 	    frames.size() != size_t(width * height * 3))
 		return {};
@@ -53,6 +62,33 @@ inline std::optional<Translation> translation(const std::vector<unsigned char> &
 		}
 		return sum;
 	};
+	// x,y are always in the current frame. For the reverse check keep
+	// the matched reference patch fixed and move the current patch.
+	auto search = [&](int x, int y, int &dx, int &dy, bool reverse) {
+		std::array<int, side * side> cost;
+		for (int j = 0; j < side; j++) {
+			for (int i = 0; i < side; i++) {
+				int u = i - radius, v = j - radius;
+				cost[j * side + i] = reverse ?
+					sad(x + u, y + v, dx - u, dy - v) :
+					sad(x, y, dx + u, dy + v);
+			}
+		}
+		const auto best = std::min_element(cost.begin(), cost.end());
+		int index = int(best - cost.begin());
+		int u = index % side, v = index / side;
+		if (!u || u == side - 1 || !v || v == side - 1 || *best > samples * 32)
+			return false;
+		for (int i = 0; i < side * side; i++)
+			if ((std::abs(i % side - u) > 2 || std::abs(i / side - v) > 2) &&
+			    cost[i] < *best + samples * 2)
+				return false;
+		if (reverse)
+			return std::abs(u - radius) <= 1 && std::abs(v - radius) <= 1;
+		dx += u - radius;
+		dy += v - radius;
+		return true;
+	};
 	struct Match { int x, y, dx, dy; };
 	std::array<Match, cols * rows> matches{};
 	int n = 0;
@@ -61,28 +97,18 @@ inline std::optional<Translation> translation(const std::vector<unsigned char> &
 			int x = width * (2 * col + 1) / (2 * cols);
 			int y = height * (2 * row + 1) / (2 * rows);
 			int dx, dy;
-			if (!predict(x, y, dx, dy) || !inside(x + dx, y + dy, radius))
+			if (!predict(x, y, dx, dy) || !inside(x + dx, y + dy, radius) ||
+			    !search(x, y, dx, dy, false))
 				continue;
-			std::array<int, side * side> cost;
-			for (int j = 0; j < side; j++)
-				for (int i = 0; i < side; i++)
-					cost[j * side + i] = sad(x, y, dx + i - radius, dy + j - radius);
-			const auto best = std::min_element(cost.begin(), cost.end());
-			int index = int(best - cost.begin());
-			int u = index % side, v = index / side;
-			// Reject truncated searches and ambiguous or noisy matches.
-			if (!u || u == side - 1 || !v || v == side - 1 || *best > samples * 32)
-				continue;
-			bool unique = true;
-			for (int i = 0; i < side * side; i++)
-				if ((std::abs(i % side - u) > 2 || std::abs(i / side - v) > 2) &&
-				    cost[i] < *best + samples * 2)
-					unique = false;
-			if (unique)
-				matches[n++] = {col, row, dx + u - radius, dy + v - radius};
+			if (flow) {
+				if (inside(x, y, radius) && search(x, y, dx, dy, true))
+					flow->points[flow->count++] = {x, y, dx, dy};
+			} else {
+				matches[n++] = {col, row, dx, dy};
+			}
 		}
 	}
-	if (n < cols * rows / 4)
+	if (flow || n < cols * rows / 4)
 		return {};
 	auto median = [&](int Match::*field) {
 		std::array<int, cols * rows> values;
@@ -123,5 +149,20 @@ inline std::optional<Translation> translation(const std::vector<unsigned char> &
 	if (checked < (cols - 1) * (rows - 1) * 2 / 3 || fit > std::min(initial, identity))
 		return {};
 	return Translation{dx, dy, support, n};
+}
+} // namespace detail
+
+inline std::optional<Translation> translation(const std::vector<unsigned char> &frames,
+					    int width, int height, const double (&h)[9])
+{
+	return detail::estimate(frames, width, height, h, nullptr);
+}
+
+inline SparseFlow sparse_flow(const std::vector<unsigned char> &frames,
+			      int width, int height, const double (&h)[9])
+{
+	SparseFlow flow;
+	detail::estimate(frames, width, height, h, &flow);
+	return flow;
 }
 } // namespace eva
