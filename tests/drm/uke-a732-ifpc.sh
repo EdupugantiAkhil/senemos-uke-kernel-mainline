@@ -204,3 +204,103 @@ C
 "${CC:-gcc}" -std=gnu11 -O1 -Wall -Wextra -Werror -fno-strict-aliasing \
     -fsanitize=address,undefined -fno-sanitize-recover=all -no-pie wait.c -o wait
 ./wait
+
+# A timestamp may be the only operation between resume and autosuspend.
+sed -n '/^static int a7xx_get_param(/,/^}/p' "$gpu/a6xx_gpu.c" >timestamp.inc
+sed -n '/^const struct adreno_gpu_funcs a7xx_gpu_funcs = {/,/^};/p' "$gpu/a6xx_gpu.c" |
+    grep -Fq '.get_param = a7xx_get_param,'
+cat >timestamp.c <<'C'
+#include <assert.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <errno.h>
+typedef uint32_t u32;
+typedef uint64_t u64;
+enum { MSM_PARAM_TIMESTAMP = 5, GMU_IDLE_STATE_IFPC = 3 };
+struct msm_context;
+struct adreno_gpu { u32 chip_id; };
+struct a6xx_gpu { struct { int idle_level; } gmu; };
+struct dev { int dev; };
+struct msm_gpu { int lock; struct dev *pdev; };
+static struct adreno_gpu adreno;
+static struct a6xx_gpu device;
+#define to_adreno_gpu(g) (&adreno)
+#define to_a6xx_gpu(g) (&device)
+static int held, active, resumes, inits, fallback, reads, resume_error, init_error, cold;
+static void mutex_lock(int *l) { assert(!held && !*l); held = *l = 1; }
+static void mutex_unlock(int *l) { assert(held && *l && !active); held = *l = 0; }
+static int pm_runtime_resume_and_get(int *d)
+{
+	assert(held && !active && d);
+	resumes++;
+	active = !resume_error;
+	return resume_error;
+}
+static void pm_runtime_put_autosuspend(int *d)
+{
+	assert(held && active && d);
+	active = 0;
+}
+static int msm_gpu_hw_init(struct msm_gpu *gpu)
+{
+	assert(gpu->lock && active);
+	if (!cold)
+		return 0;
+	inits++;
+	cold = !!init_error;
+	return init_error;
+}
+static u64 a6xx_gmu_get_timestamp(struct msm_gpu *gpu)
+{
+	assert(gpu->lock && active && !cold);
+	return 0x1234567800000000ULL + ++reads;
+}
+static int adreno_get_param(struct msm_gpu *gpu, struct msm_context *ctx,
+			    u32 p, u64 *v, u32 *len)
+{
+	assert(gpu && !ctx && p && v && len && !held && !active);
+	fallback++;
+	return -EINVAL;
+}
+#include "timestamp.inc"
+int main(void)
+{
+	struct dev d = {};
+	struct msm_gpu g = { .pdev = &d };
+	u32 len = 0;
+	u64 value = 11;
+#define QUERY(p) a7xx_get_param(&g, NULL, p, &value, &len)
+	device.gmu.idle_level = GMU_IDLE_STATE_IFPC;
+	assert(QUERY(MSM_PARAM_TIMESTAMP) == -EINVAL);
+	adreno.chip_id = 0x43030b00;
+	device.gmu.idle_level = 0;
+	assert(QUERY(MSM_PARAM_TIMESTAMP) == -EINVAL);
+	device.gmu.idle_level = GMU_IDLE_STATE_IFPC;
+	assert(QUERY(1) == -EINVAL);
+	len = 4;
+	assert(QUERY(MSM_PARAM_TIMESTAMP) == -EINVAL);
+	assert(fallback == 4 && !resumes);
+	len = 0;
+	cold = 1;
+	resume_error = -EIO;
+	assert(QUERY(MSM_PARAM_TIMESTAMP) == -EIO && !inits && !active && !held);
+	resume_error = 0;
+	init_error = -ETIMEDOUT;
+	assert(QUERY(MSM_PARAM_TIMESTAMP) == -ETIMEDOUT && inits == 1);
+	assert(!active && !held && value == 11 && !reads && cold);
+	init_error = 0;
+	for (int i = 0; i < 128; i++) {
+		cold = 1;
+		for (int j = 0; j < 16; j++) {
+			assert(!QUERY(MSM_PARAM_TIMESTAMP));
+			assert(value == 0x1234567800000000ULL + (u64)reads);
+			assert(!active && !held && inits == i + 2);
+		}
+	}
+	assert(reads == 2048 && resumes == reads + 2);
+	puts("PASS A732 cold and warm timestamps, balanced PM, errors and fallback");
+}
+C
+"${CC:-gcc}" -std=gnu11 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined \
+    -fno-sanitize-recover=all -no-pie timestamp.c -o timestamp
+./timestamp
