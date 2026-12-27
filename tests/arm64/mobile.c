@@ -4,6 +4,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <linux/dma-heap.h>
+#include <linux/dma-buf.h>
 #include <linux/genetlink.h>
 #include <linux/net_apf.h>
 #include <linux/wrapfd.h>
@@ -22,6 +23,9 @@
 #include <linux/netfilter/xt_IDLETIMER.h>
 #include <stddef.h>
 #include <sys/wait.h>
+#include <sys/ptrace.h>
+#include <sys/prctl.h>
+#include <signal.h>
 #include <sys/timerfd.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -97,6 +101,8 @@ static void heap(const char *path)
 	wrap.fd = out;
 	fd = ioctl(w, WRAPFD_DEV_IOC_WRAP, &wrap);
 	CHECK(fd >= 0);
+	CHECK(fcntl(fd, F_GETFD) == FD_CLOEXEC);
+	CHECK(lseek(fd, 0, SEEK_END) == (off_t)len);
 	CHECK(!ioctl(fd, WRAPFD_DEV_IOC_ACQUIRE_OWNERSHIP));
 	CHECK(!ioctl(fd, WRAPFD_DEV_IOC_GET_STATE, &state));
 	CHECK(state.state == WRAPFD_CONTENT_RDONLY);
@@ -118,6 +124,8 @@ static void heap(const char *path)
 static void reserve_test(void)
 {
 	const char *path = "/sys/module/cma_heap/parameters/gcma_pages";
+	const char *stats = "/sys/module/cma_heap/parameters/gcma_stats";
+	struct dma_heap_allocation_data extra = { .len = 4096, .fd_flags = O_RDWR };
 	struct dma_heap_allocation_data alloc = { .len = 64 * 4096, .fd_flags = O_RDWR };
 	int h = open("/dev/dma_heap/gcma", O_RDWR), ctrl;
 	unsigned char *p;
@@ -126,6 +134,8 @@ static void reserve_test(void)
 	CHECK(ioctl(h, DMA_HEAP_IOCTL_ALLOC, &alloc) < 0);
 	put(path, "64");
 	CHECK(!ioctl(h, DMA_HEAP_IOCTL_ALLOC, &alloc));
+	CHECK(ioctl(h, DMA_HEAP_IOCTL_ALLOC, &extra) < 0 && errno == ENOMEM);
+	CHECK(strstr(read_text(stats), "pages=64 used=64 peak=64 misses=1"));
 	p = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, alloc.fd, 0);
 	CHECK(p != MAP_FAILED && p[0] == 0);
 	p[0] = 91;
@@ -140,6 +150,7 @@ static void reserve_test(void)
 	CHECK(p != MAP_FAILED && p[0] == 0);
 	CHECK(!munmap(p, 4096));
 	close(alloc.fd);
+	CHECK(strstr(read_text(stats), "pages=64 used=0 peak=64 misses=1"));
 	put(path, "0");
 	close(h);
 	puts("PASS contiguous reserve, busy refusal, zero reuse and release");
@@ -168,10 +179,42 @@ static void monitor_test(void)
 	wrap.fd = a.fd;
 	fd = ioctl(w, WRAPFD_DEV_IOC_WRAP, &wrap);
 	CHECK(fd >= 0);
+	CHECK(!fcntl(fd, F_GETFD));
+	CHECK(lseek(fd, 0, SEEK_END) == 4096 && !lseek(fd, 0, SEEK_SET));
+	CHECK(lseek(fd, 1, SEEK_SET) < 0 && errno == EINVAL);
+	struct dma_buf_sync sync = { .flags = DMA_BUF_SYNC_RW };
+	CHECK(!ioctl(fd, DMA_BUF_IOCTL_SYNC, &sync));
+	sync.flags |= DMA_BUF_SYNC_END;
+	CHECK(!ioctl(fd, DMA_BUF_IOCTL_SYNC, &sync));
 	watch.fd = fd;
 	waiter.fd = w;
 	CHECK(!ioctl(w, WRAPFD_DEV_IOC_ADD_MONITOR, &add) && id > 0);
 	CHECK(!ioctl(fd, WRAPFD_DEV_IOC_ACQUIRE_OWNERSHIP));
+	for (int guest = 0; guest < 2; guest++) {
+		int status;
+		pid_t child;
+
+		if (guest)
+			CHECK(!ioctl(fd, WRAPFD_DEV_IOC_ALLOW_GUESTS));
+		child = fork();
+		CHECK(child >= 0);
+		if (!child) {
+			if (!guest) {
+				CHECK(lseek(fd, 0, SEEK_END) < 0 && errno == EACCES);
+				CHECK(ioctl(fd, DMA_BUF_IOCTL_SYNC, &sync) < 0 && errno == EACCES);
+			} else {
+				CHECK(lseek(fd, 0, SEEK_END) == 4096);
+				sync.flags = DMA_BUF_SYNC_READ;
+				CHECK(!ioctl(fd, DMA_BUF_IOCTL_SYNC, &sync));
+				sync.flags |= DMA_BUF_SYNC_END;
+				CHECK(!ioctl(fd, DMA_BUF_IOCTL_SYNC, &sync));
+				CHECK(ioctl(fd, WRAPFD_DEV_IOC_EMPTY) < 0 && errno == EPERM);
+			}
+			_exit(0);
+		}
+		CHECK(waitpid(child, &status, 0) == child && !status);
+	}
+	CHECK(!ioctl(fd, WRAPFD_DEV_IOC_PROHIBIT_GUESTS));
 	load.fd = open("/sbin/init", O_RDONLY);
 	CHECK(!ioctl(fd, WRAPFD_DEV_IOC_LOAD, &load));
 	close(load.fd);
@@ -187,15 +230,19 @@ static void monitor_test(void)
 	CHECK(ioctl(fd, WRAPFD_DEV_IOC_REWRAP, &move) < 0 && errno == EBUSY);
 	close(a.fd);
 	ro = ioctl(fd, WRAPFD_DEV_IOC_REWRAP, &move);
-	CHECK(ro >= 0);
+	CHECK(ro >= 0 && !fcntl(ro, F_GETFD));
+	CHECK(lseek(fd, 0, SEEK_END) < 0 && errno == ENODATA);
+	CHECK(ioctl(ro, DMA_BUF_SET_NAME, "guest") < 0 && errno == EACCES);
 	p = mmap(NULL, 4096, PROT_READ, MAP_SHARED, ro, 0);
 	CHECK(p != MAP_FAILED && !p[0] && !p[1]);
 	CHECK(!munmap(p, 4096));
 	a.fd = 0;
+	a.fd_flags |= O_CLOEXEC;
 	CHECK(!ioctl(h, DMA_HEAP_IOCTL_ALLOC, &a));
 	refill.fd = a.fd;
 	refill.wrapfd = fd;
 	CHECK(!ioctl(w, WRAPFD_DEV_IOC_REPOPULATE, &refill));
+	CHECK(fcntl(fd, F_GETFD) == FD_CLOEXEC);
 	CHECK(!ioctl(fd, WRAPFD_DEV_IOC_RELEASE_OWNERSHIP));
 	del.id = id;
 	add.monitors.arr = (uintptr_t)&del;
@@ -206,7 +253,7 @@ static void monitor_test(void)
 	close(fd);
 	close(w);
 	close(h);
-	puts("PASS WrapFD load, poll, rewrap, zeroing, repopulate and monitor removal");
+	puts("PASS WrapFD cloexec, seek, guest ACL, DMA sync, load, poll, zero and repopulate");
 }
 
 /* Only replace the pristine filter table in the private VM. */
@@ -466,6 +513,37 @@ static void ptshare_test(void)
 	CHECK(write(resume[1], "1", 1) == 1);
 	CHECK(waitpid(child, &status, 0) == child && !status);
 	CHECK(pt_shared(p) && p[0] == 'a' && p[last] == 'z');
+	/* A forced debugger write must first detach the child. */
+	child = fork();
+	CHECK(child >= 0);
+	if (!child) {
+		CHECK(p[0] == 'a' && pt_shared(p));
+		CHECK(!ptrace(PTRACE_TRACEME, 0, NULL, NULL));
+		raise(SIGSTOP);
+		CHECK(p[0] == 'x' && !pt_shared(p));
+		_exit(0);
+	}
+	CHECK(waitpid(child, &status, 0) == child && WIFSTOPPED(status));
+	CHECK(!ptrace(PTRACE_POKEDATA, child, p, (void *)(uintptr_t)'x'));
+	CHECK(!ptrace(PTRACE_CONT, child, NULL, NULL));
+	CHECK(waitpid(child, &status, 0) == child && !status);
+	CHECK(pt_shared(p) && p[0] == 'a');
+
+	/* Readers without rights to the file cannot observe other faults. */
+	child = fork();
+	CHECK(child >= 0);
+	if (!child) {
+		CHECK(p[0] == 'a' && has_pte(p));
+		close(fd);
+		CHECK(!setuid(65534));
+		/* setuid makes proc entries root-only. Restore access to this
+		 * disposable child's own pagemap without granting file rights. */
+		CHECK(!prctl(PR_SET_DUMPABLE, 1, 0, 0, 0));
+		CHECK(p[0] == 'a' && !has_pte(p));
+		_exit(0);
+	}
+	CHECK(waitpid(child, &status, 0) == child && !status);
+	puts("PASS PTSHARE debugger write isolation and pagemap privacy");
 	CHECK(!munmap(p + last, 4096) && !pt_shared(p));
 	CHECK(!munmap(p, last));
 	close(ready[0]);
@@ -535,13 +613,19 @@ static void fuse_test(void)
 	struct bpf_insn insns[] = {
 		{ .code = BPF_LDX | BPF_MEM | BPF_W, .dst_reg = 2, .src_reg = 1 },
 		{ .code = BPF_ALU64 | BPF_MOV | BPF_K, .dst_reg = 0, .imm = 0 },
-		{ .code = BPF_JMP | BPF_JSET | BPF_K, .dst_reg = 2, .imm = O_ACCMODE, .off = 1 },
+		{ .code = BPF_JMP | BPF_JSET | BPF_K, .dst_reg = 2, .imm = O_ACCMODE, .off = 5 },
+		{ .code = BPF_LDX | BPF_MEM | BPF_W, .dst_reg = 2, .src_reg = 1,
+		  .off = offsetof(struct bpf_fuse_ctx, operation) },
+		{ .code = BPF_JMP | BPF_JEQ | BPF_K, .dst_reg = 2, .imm = BPF_FUSE_MMAP, .off = 3 },
+		{ .code = BPF_LDX | BPF_MEM | BPF_DW, .dst_reg = 2, .src_reg = 1,
+		  .off = offsetof(struct bpf_fuse_ctx, offset) },
+		{ .code = BPF_JMP | BPF_JNE | BPF_K, .dst_reg = 2, .imm = 0, .off = 1 },
 		{ .code = BPF_ALU64 | BPF_MOV | BPF_K, .dst_reg = 0, .imm = 1 },
 		{ .code = BPF_JMP | BPF_EXIT },
 	};
 	char log[4096] = {}, opts[128], req[16384] __attribute__((aligned(8)));
 	union bpf_attr attr = {
-		.prog_type = BPF_PROG_TYPE_FUSE, .insns = (uintptr_t)insns, .insn_cnt = 5,
+		.prog_type = BPF_PROG_TYPE_FUSE, .insns = (uintptr_t)insns, .insn_cnt = sizeof(insns) / sizeof(*insns),
 		.license = (uintptr_t)"GPL", .log_buf = (uintptr_t)log,
 		.log_size = sizeof(log), .log_level = 1,
 	};
@@ -576,6 +660,9 @@ static void fuse_test(void)
 	map.fd = open("/backing", O_CREAT | O_EXCL | O_RDWR, 0600);
 	CHECK(map.fd >= 0 && write(map.fd, "data", 4) == 4);
 	map.padding = prog;
+	map.flags = FUSE_BACKING_IO_BPF;
+	CHECK(ioctl(dev, FUSE_DEV_IOC_BACKING_OPEN, &map) < 0 && errno == EINVAL);
+	map.flags |= FUSE_BACKING_OPEN_BPF;
 	id = ioctl(dev, FUSE_DEV_IOC_BACKING_OPEN, &map);
 	CHECK(id > 0);
 	close(map.fd);
@@ -588,6 +675,12 @@ static void fuse_test(void)
 
 		if (fd < 0 || read(fd, magic, 4) != 4 || memcmp(magic, "data", 4))
 			_exit(11);
+		if (pread(fd, magic, 1, 1) >= 0 || errno != EACCES)
+			_exit(13);
+		if (mmap(NULL, 4096, PROT_READ, MAP_PRIVATE, fd, 0) != MAP_FAILED || errno != EACCES)
+			_exit(14);
+		if (pread(fd, magic, 4, 0) != 4)
+			_exit(15);
 		close(fd);
 		if (open("/mnt/probe", O_WRONLY) >= 0 || errno != EACCES)
 			_exit(12);
@@ -647,7 +740,7 @@ static void fuse_test(void)
 	close(dev);
 	CHECK(!umount2("/mnt", MNT_DETACH));
 	CHECK(!unlink("/backing"));
-	puts("PASS FUSE BPF read passthrough and write denial");
+	puts("PASS FUSE BPF open, read range, mmap and write decisions");
 }
 static void swap_test(void)
 {
