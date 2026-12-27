@@ -143,6 +143,15 @@ For kernels that delegate MVS1 power control, include the built-in
 queue publication and another during the DMA idle check. Verify the
 controller and execution domains are both off after each successful stop.
 
+## EVA optical flow sizing
+
+Build `tests/media/eva-of-layout.rs` with `rustc --edition=2021` on the
+PC. Pass the image width and height as decimal arguments. The result
+estimates the OFExt persist2 allocation alone. The command accepts widths
+128 through 1920 in steps of four and heights 128 through 1440 in steps
+of eight. It issues no hardware commands. Use `rustc --edition=2021 --test`
+on the same source to check layout, bounds and alignment.
+
 ## EVA application input
 
 For a prepared tree with `linux/uke-eva.h`, run
