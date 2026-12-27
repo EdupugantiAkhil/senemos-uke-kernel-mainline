@@ -16,6 +16,10 @@ fixture() {
     local i start size fn drain=${2:-0}
     local -a sizes=(0 4194304 3145728 11112448 211200 460800 460800 43520
                     460800 460800 43520 244 1024)
+    if [[ $# == 4 ]];then
+        sizes[4]=$3
+        for i in 5 6 8 9;do sizes[i]=$4;done
+    fi
     local -a order
     case "$1" in
         init) order=(1) ;;
@@ -136,6 +140,39 @@ for mode in init session pair video; do
 done
 
 echo 'PASS hardware handoff and takeback order, 16 malformed traces rejected'
+
+# The ioctl must bracket exactly one pair. Refuse a different resolution,
+# a selftest trace, a second call or an incorrectly sized allocation.
+motion=(gawk -v mode=motion -v drain=1 -v handoff=1)
+reject_motion() {
+    local rc=0
+    "${motion[@]}" -v geometry="$1" -f "$checker" "$2" >result 2>&1 || rc=$?
+    test "$rc" = 65
+}
+while read -r geometry persist image; do
+    fixture pair 1 "$persist" "$image" | awk '
+        {print}
+        /^start-trace$/ {print "bash-982 [007] ...1. 120.000001: sm7675_eva_motion_ioctl"}
+        $5=="uke_eva_dma_publish" || $5=="uke_eva_vpu5_check_dma_idle" {
+            print $1,$2,$3,$4,"dev_pm_genpd_set_hwmode"
+        }' >motion.trace
+    "${motion[@]}" -v geometry="$geometry" -f "$checker" motion.trace
+    for other in 640x480 1280x720 1920x1080 3840x2160 4096x2160 '';do
+        if [[ $other != "$geometry" ]];then reject_motion "$other" motion.trace;fi
+    done
+    for change in '/sm7675_eva_motion_ioctl/d' '/sm7675_eva_motion_ioctl/p' \
+                  "/dma_alloc:/s/size=$image$/size=1/" "/dma_free:/s/size=$persist$/size=1/" \
+                  '/uke_eva_power_off/a bash-982 [007] ...1. 120.000001: sm7675_eva_motion_ioctl'; do
+        sed "$change" motion.trace >invalid.mock
+        reject_motion "$geometry" invalid.mock
+    done
+done <<'LAYOUTS'
+640x480 211200 460800
+1280x720 231680 1413120
+1920x1080 237824 3133440
+3840x2160 276224 12533760
+LAYOUTS
+echo 'PASS four packed motion layouts and 40 invalid captures or geometries'
 
 # Remove each required call in turn. A single ready sample is sufficient.
 sed '0,/eva_vpu5_idle_state/{/eva_vpu5_idle_state/d;}' pair.drain >single

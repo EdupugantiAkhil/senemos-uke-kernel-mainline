@@ -143,6 +143,13 @@ For kernels that delegate MVS1 power control, include the built-in
 queue publication and another during the DMA idle check. Verify the
 controller and execution domains are both off after each successful stop.
 
+For one packed NV12 motion request, include `sm7675_eva_motion_ioctl`
+in the same task filter. Supply the input geometry explicitly, for example
+`gawk -v mode=motion -v geometry=1920x1080 -v drain=1 -v handoff=1 -f tests/media/eva-retirement.awk "$capture"`.
+The reader checks the private padded images and both persistent buffers
+for 640x480, 1280x720, 1920x1080 and 3840x2160. Use a separate trace
+per request. Shared DMA-BUF input has a different lifetime.
+
 ## EVA optical flow sizing
 
 Build `tests/media/eva-of-layout.rs` with `rustc --edition=2021` on the
@@ -155,6 +162,16 @@ positions or total memory usage. The command accepts widths
 128 through 1920 in steps of four and heights 128 through 1440 in steps
 of eight. It issues no hardware commands. Use `rustc --edition=2021 --test`
 on the same source to check layout, bounds and alignment.
+
+Use `--frame` to list byte offsets, roles and declared lengths for a
+single-pass NV12 frame at half scale with confidence and SLIC enabled.
+This profile omits GME and the external motion map. Pass `--check-frame`
+instead to inspect exactly one 636-byte little-endian command on standard
+input before buffer mapping. It checks the command type and length, the
+13 descriptor sizes, zero offsets and nonnegative active handles. Keep
+captures private. Geometry comes from the command line. The check covers
+declarations only. Verify session configuration, actual allocations,
+output values and hardware completion separately.
 
 ## EVA application input
 
