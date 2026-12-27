@@ -5,6 +5,7 @@ Run the host checks from the checkout root.
 ```bash
 bash tests/oss/test-readiness.sh
 bash tests/oss/test-twt.sh
+bash tests/oss/test-group-rx.sh
 bash tests/power/test-residency.sh
 bash tests/storage/test-ufs-queue.sh
 bash tests/storage/test-ufs-window.sh
