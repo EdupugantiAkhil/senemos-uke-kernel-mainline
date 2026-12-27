@@ -14,6 +14,7 @@
 #include <cstring>
 #include <limits>
 #include <vector>
+#include "eva-translation.hpp"
 
 static_assert(sizeof(uke_eva_motion) == 120);
 static_assert(sizeof(double) == 8 && std::numeric_limits<double>::is_iec559);
@@ -59,12 +60,14 @@ int main(int argc, char **argv)
 {
 	uke_eva_motion r{};
 	const bool pixels = argc > 3 && !std::strcmp(argv[argc-1], "--pixels");
-	const int count = argc - int(pixels);
+	const bool translation = argc == 4 && !std::strcmp(argv[3], "--translation");
+	const int count = argc - int(pixels || translation);
 	const bool shared = count == 6 && !std::strcmp(argv[3], "--dmabuf");
 	if ((count != 3 && !shared) || !dimension(argv[1], r.width) || !dimension(argv[2], r.height) ||
 	    !((r.width == 640 && r.height == 480) || (r.width == 1280 && r.height == 720) ||
 	      (r.width == 1920 && r.height == 1080) || (r.width == 3840 && r.height == 2160))) {
-		std::fputs("usage: eva-motion WIDTH HEIGHT [--dmabuf REF_FD CURRENT_FD] [--pixels]\n", stderr);
+		std::fputs("usage: eva-motion WIDTH HEIGHT [--dmabuf REF_FD CURRENT_FD] [--pixels]\n"
+			   "       eva-motion WIDTH HEIGHT --translation < packed.nv12\n", stderr);
 		return 2;
 	}
 	unsigned long cmd = UKE_EVA_ESTIMATE_MOTION;
@@ -119,9 +122,19 @@ int main(int argc, char **argv)
 	bool valid = (r.flags & 1) && r.domain_width && r.domain_height && h[8] != 0;
 	for (double v : h)
 		valid &= std::isfinite(v);
-	if (!valid || (pixels && !to_pixels(r, h))) {
+	if (!valid || ((pixels || translation) && !to_pixels(r, h))) {
 		std::fputs("invalid motion result\n", stderr);
 		return 1;
+	}
+	if (translation) {
+		const auto fit = eva::translation(frames, r.width, r.height, h);
+		if (!fit) {
+			std::fputs("no consistent DME-guided translation\n", stderr);
+			return 1;
+		}
+		std::printf("translation=%ux%u dx=%d dy=%d support=%d/%d\n",
+			    r.width, r.height, fit->dx, fit->dy, fit->support, fit->matches);
+		return std::fflush(stdout) || std::ferror(stdout) ? 1 : 0;
 	}
 	if (pixels)
 		std::printf("pixels=%ux%u flags=%08x", r.width, r.height, r.flags);

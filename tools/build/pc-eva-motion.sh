@@ -56,6 +56,10 @@ client_failure() {
     test "$rc" = "$error" && test ! -s out && test -s err || { cat err >&2; exit 1; }
 }
 for cxx in g++ clang++; do
+    "$cxx" -std=c++17 -O2 -Wall -Wextra -Werror -UNDEBUG \
+        "$here/pc-eva-translation.cpp" -o translation
+    ./translation
+    ./translation fixture >translated
     "$cxx" -std=c++17 -O2 -Wall -Wextra -Werror -UNDEBUG -I. \
         "$here/../../tests/media/eva-motion.cpp" "$here/pc-eva-motion-client.cpp" \
         -Wl,--wrap=ioctl -Wl,--wrap=open -o client
@@ -65,6 +69,15 @@ for cxx in g++ clang++; do
     test "$(cat out)" = 'pixels=640x480 flags=00000001 1 0 -16 0 1 -8 0 0 1'
     EVA_CASE=perspective ./client 640 480 --pixels <pair >out
     test "$(cat out)" = 'pixels=640x480 flags=00000001 0.921875 0.5 63 -0.05859375 1 -26.75 0.000244140625 0 1.078125'
+    EVA_CASE=translated ./client 640 480 --translation <translated >out
+    test "$(cat out)" = 'translation=640x480 dx=-14 dy=-10 support=48/48'
+    client_failure 2 no-open pair 640 480 --dmabuf 3 4 --translation
+    client_failure 2 no-open pair 640 480 --pixels --translation
+    client_failure 1 success pair 640 480 --translation
+    client_failure 1 denied translated 640 480 --translation
+    for mode in failure invalid domain nan divisor crossing overflow; do
+        client_failure 1 "$mode" pair 640 480 --translation
+    done
     client_failure 2 no-open pair 640 480 --unknown
     client_failure 1 crossing pair 640 480 --pixels
     client_failure 1 overflow pair 640 480 --pixels

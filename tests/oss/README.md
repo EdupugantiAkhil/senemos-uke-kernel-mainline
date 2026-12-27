@@ -200,6 +200,24 @@ row-major matrix by (x, y, 1) and divide the first two components by the
 third. Discard the entire output on error. Hardware accuracy,
 reopening, throughput and power require separate device tests.
 
+### Estimate a dominant translation
+
+For a mostly translating scene, use
+`eva-motion 640 480 --translation < pair.nv12`. This optional packed-input
+mode requires a successful EVA result. It reports integer pixel offsets
+from the current frame to the reference and the number of supporting
+matches. The original raw and `--pixels` outputs remain unchanged.
+
+The client searches up to six pixels around each hardware prediction
+on an 8×6 grid. It discards matches at the search boundary, ambiguous
+textures and high residuals. At least 12 matches and two-thirds agreement
+within one pixel are required. A separate 7×5 grid checks that the proposed
+shift does not increase the sampled luma error relative to either the
+rounded hardware prediction or stationary frames. A rejected fit exits
+with status 1 and no output. This mode spends additional CPU time on luma
+samples. It cannot estimate dense flow, retain perspective or accept
+DMA-BUF input.
+
 ### Identify the raw matrix convention
 
 Build `tests/media/eva-shear.rs` on the PC with `rustc --edition=2021`.

@@ -54,7 +54,7 @@ extern "C" int __wrap_ioctl(int fd, unsigned long cmd, ...)
 	} else {
 		assert(cmd == UKE_EVA_ESTIMATE_MOTION);
 		assert(r->width == 640 && r->height == 480 && r->frame_bytes == 460800);
-		for (int i = 0; i < 2; i++) {
+		for (int i = 0; i < 2 && std::strcmp(mode, "translated"); i++) {
 			auto p = reinterpret_cast<const unsigned char *>(uintptr_t(r->frame[i]));
 			for (unsigned j = 0; j < r->frame_bytes; j++)
 				assert(p[j] == (i ? 0x42 : 0x41));
