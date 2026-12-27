@@ -266,6 +266,21 @@ Applications using the ioctl directly must enforce the same lifetime.
 
 ## Standalone WB2 and Iris
 
+For a passive topology check, save the DRM debugfs state before and
+after querying `modetest -a -M msm-kms -e -c -p`. Use one approved
+boot and one device for all three files. Keep the snapshots private.
+
+```bash
+LC_ALL=C awk -f tests/drm/cliffs-wb-route.awk before modes after
+bash tests/drm/cliffs-wb-route-contract.sh
+```
+
+The first command prints the writeback connector, spare CRTC and
+primary plane IDs for the fitted SM7675 route. A missing or ambiguous
+route returns an error. Never reuse these IDs across boots. This
+check does not grant DRM master or authorize a capture. Recheck
+ownership and the idle route immediately before use.
+
 Build `tests/media/iris-wb-slot.cpp` and `tests/media/iris-wb-queue.cpp`
 separately as C++17 programs with assertions enabled and DRM headers
 on the include path. Run both on the PC. They exercise the shared NV12
@@ -284,6 +299,20 @@ CAPTURE buffers separately. Stop on any error. Call `retire` even after
 partial initialization. Only confirm detach and stream stop after both
 engines have released the buffers. Keep the file descriptions and queue
 allocation until cleanup succeeds.
+
+`IrisWbCapture<N>` in `tests/media/iris-wb-capture.hpp` wraps the queue
+for an isolated, full-size 1080p or UHD test. Supply a dedicated DRM
+master, an idle route, properties from that same file description,
+a matching progressive mode blob and prepared Iris buffers. Keep
+the source XR24 buffers alive while bound. The first submission
+tests the modeset before applying it. Later submissions only change
+the source and writeback targets and request a new out-fence.
+Wait for `pendingFence()` and call `complete()` before submitting
+again. The wrapper owns that fence. Stop on a failed operation,
+drain the encoder, confirm STREAMOFF and call `retire`. Keep the
+descriptors and buffers on any cleanup failure. A missing fence
+after a successful commit requires independent device recovery.
+This interface does not clone a desktop or capture a user session.
 
 ### Compare energy at 60 frames per second
 
