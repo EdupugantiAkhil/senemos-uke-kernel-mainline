@@ -112,6 +112,12 @@ to exercise shutdown and retries with injected late reads. Run
 `bash tests/media/test-eva-retirement.sh` to check the offline trace
 reader. It uses synthetic data and requires GNU awk.
 
+For a tree with CVP session flush and power preparation, run
+`bash tools/build/pc-eva-drain.sh "$tree"`. GCC and Clang exercise
+the session commands and readiness checks with simulated replies
+and registers. Also run the PC camera firmware test to check that a
+failed session or power stop invalidates the frame results.
+
 For a private, single-task capture, run
 `gawk -v mode=pair -f tests/media/eva-retirement.awk "$capture"`.
 The other modes are `init`, `session` and `video`. Use one time-ordered

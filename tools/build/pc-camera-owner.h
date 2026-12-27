@@ -381,7 +381,9 @@ static unsigned int submitted_video;
 #define sm7675_eva_load_video(d,v) ((v) == &video_byte ? video_error : -EINVAL)
 #define try_module_get(m) true
 #define uke_eva_vpu5_test_session(...) (sessions++, 0)
-#define sm7675_eva_test_dme(e,v) (submitted_video += ((v) == &video_byte), pairs++, 0)
+static int pair_result;
+#define sm7675_eva_test_dme(e,v) (submitted_video += ((v) == &video_byte), pairs++, \
+				  (e)->dme_completed = 2, (e)->dme_stats[1].flags = 7, pair_result)
 #include "eva-session.h"
 
 static void run_command(const char *cmd, int error)
@@ -571,6 +573,18 @@ static void exercise_session_gate(void)
 		puts("Private DME video input, fresh ACK and retirement gates passed");
 	}
 #ifdef TEST_EVA_DMA_FAULT
+#ifdef UKE_EVA_CMD_SYS_PC_PREP
+	/* Both replies arrived, but the session or final power stop failed. */
+	assert(trial.dme_completed == 2 && trial.dme_stats[1].flags == 7);
+	pair_result = -EREMOTEIO;
+	run_command("run-local-dme-pair", -EREMOTEIO);
+	assert(trial.dme_result == -EREMOTEIO && !trial.dme_completed && !trial.dme_stats[1].flags);
+	pair_result = 0;
+	trial.stop_result = -ETIMEDOUT;
+	run_command("run-local-dme-video", -ETIMEDOUT);
+	assert(trial.dme_result == -ETIMEDOUT && !trial.dme_completed && !trial.dme_stats[1].flags);
+	trial.stop_result = 0;
+#endif
 	exercise_late_fault();
 #endif
 #endif
