@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 
 const PAGE: u64 = 4096;
+const XZ_HEADER: &[u8] = b"\xfd7zXZ\0\0\x01";
 const GZIP_HEADER: &[u8] = b"\x1f\x8b\x08\0\0\0\0\0\x02\x03";
 
 fn invalid(message: &str) -> io::Error {
@@ -157,9 +158,9 @@ fn find_headers(image: &mut File) -> io::Result<Vec<u64>> {
         }
         let end = overlap + count;
         for (index, bytes) in buffer[..end].windows(GZIP_HEADER.len()).enumerate() {
-            if bytes == GZIP_HEADER {
+            if bytes == GZIP_HEADER || bytes.starts_with(XZ_HEADER) {
                 if offsets.len() == 64 {
-                    return Err(invalid("Unexpected candidate count for embedded gzip"));
+                    return Err(invalid("Unexpected candidate count for embedded initramfs"));
                 }
                 offsets.push(cursor + index as u64 - overlap as u64);
             }
@@ -169,7 +170,7 @@ fn find_headers(image: &mut File) -> io::Result<Vec<u64>> {
         cursor += count as u64;
     }
     if offsets.is_empty() {
-        return Err(invalid("Unexpected candidate count for embedded gzip"));
+        return Err(invalid("Unexpected candidate count for embedded initramfs"));
     }
     Ok(offsets)
 }
@@ -205,9 +206,18 @@ fn locate_from_receipt(image: &mut File, boot: &Boot, receipt: &Path) -> io::Res
         .ok_or_else(|| invalid("No embedded archive matches the receipt"))
 }
 
-fn inventory(archive: &Path, output: &Path) -> io::Result<usize> {
+fn inventory(archive: &Path, output: &Path, xz: bool) -> io::Result<usize> {
     let list = File::create_new(output)?;
-    let mut gzip = Command::new("gzip")
+    let mut command = if xz {
+        let mut xz = Command::new("xz");
+        xz.args(["--format=xz", "--memlimit-decompress=16MiB"])
+            .env_remove("XZ_DEFAULTS")
+            .env_remove("XZ_OPT");
+        xz
+    } else {
+        Command::new("gzip")
+    };
+    let mut decoder = command
         .args(["-dc", "--"])
         .arg(archive)
         .stdout(Stdio::piped())
@@ -215,11 +225,11 @@ fn inventory(archive: &Path, output: &Path) -> io::Result<usize> {
     let cpio = Command::new("cpio")
         .args(["-itv", "--numeric-uid-gid", "--quiet"])
         .env("LC_ALL", "C")
-        .stdin(gzip.stdout.take().expect("gzip output is piped"))
+        .stdin(decoder.stdout.take().expect("gzip output is piped"))
         .stdout(list)
         .status();
-    let gzip_status = gzip.wait()?;
-    if !gzip_status.success() || !cpio?.success() {
+    let status = decoder.wait()?;
+    if !status.success() || !cpio?.success() {
         return Err(invalid("Could not list the embedded initramfs"));
     }
     let mut lines = 0;
@@ -240,14 +250,23 @@ fn write_result(
     output: &Path,
     receipt: Option<&Path>,
 ) -> io::Result<()> {
+    let header = little_endian::<10>(image, offset)?;
+    let xz = header.starts_with(XZ_HEADER);
+    if !xz && !header.starts_with(b"\x1f\x8b\x08") {
+        return Err(invalid("Unsupported embedded initramfs format"));
+    }
     image.seek(SeekFrom::Start(offset))?;
-    let archive = output.join("initramfs.cpio.gz");
+    let archive = output.join(if xz {
+        "initramfs.cpio.xz"
+    } else {
+        "initramfs.cpio.gz"
+    });
     let mut archive_file = File::create_new(&archive)?;
     if io::copy(&mut image.take(size), &mut archive_file)? != size {
         return Err(invalid("Short read from embedded initramfs"));
     }
     drop(archive_file);
-    let entries = inventory(&archive, &output.join("initramfs-inventory.txt"))?;
+    let entries = inventory(&archive, &output.join("initramfs-inventory.txt"), xz)?;
     let boot_hash = hash_range(image, 0, boot.size)?;
     let kernel_hash = hash_range(image, PAGE, boot.kernel)?;
     let initramfs_hash = hash_range(&mut File::open(&archive)?, 0, size)?;
@@ -299,6 +318,7 @@ fn inspect(args: &[OsString]) -> io::Result<()> {
     if result.is_err() {
         for name in [
             "initramfs.cpio.gz",
+            "initramfs.cpio.xz",
             "initramfs-inventory.txt",
             "receipt.json",
         ] {

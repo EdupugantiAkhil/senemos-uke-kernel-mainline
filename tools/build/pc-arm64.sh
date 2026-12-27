@@ -232,11 +232,34 @@ mods=$state/work/modules/lib/modules/$release
 find "$mods" -maxdepth 1 -type l \( -name build -o -name source \) -delete
 [[ -n $(find "$mods/kernel" -name '*.ko*' -print -quit) ]] || die 'No modules built'
 tar -C "$state/work/modules" -cf - lib | zstd -T"$jobs" -3 -q >"$result/modules.tar.zst"
+if [[ -n ${SENEMOS_INITRAMFS_COMMON:-} ]]; then
+    [[ $mode == --image-only && $reuse == off && -v SENEMOS_IMAGE_RELEASE ]] ||
+        die 'Embedded initramfs requires a fresh image-only ABI build'
+    common=$(realpath -e "$SENEMOS_INITRAMFS_COMMON")
+    stage=$state/work/early
+    mkdir "$stage"
+    for flag in RD_XZ XZ_DEC_ARM64 INITRAMFS_FORCE; do
+        grep -Fxq "CONFIG_$flag=y" "$out/.config" || die "Missing $flag"
+    done
+    base=$common/initramfs/7.4.x
+    bash "$common/erken-moduller" "$state/work/modules" "$base" "$stage" "$release" "${SOURCE_DATE_EPOCH:?}"
+    archive=$stage/boot-initramfs.cpio.xz
+    producer=$here/../../boot/initramfs/xz
+    bash "$producer/refresh.sh" "$base/base.cpio.gz" "$state/work/modules" "$release" "$stage/profile"
+    bash "$producer/prepare.sh" "$stage/profile/refreshed.gz" "$archive" "$stage/early-modules.cpio.gz"
+    bash "$src/scripts/config" --file "$out/.config" --set-str INITRAMFS_SOURCE "$archive"
+    "${build[@]}" olddefconfig
+    "${build[@]}" Image
+    cmp "$archive" "$out/usr/initramfs_inc_data"
+    [[ $(stat -c%s "$out/arch/arm64/boot/Image") -le 96464896 ]] || die 'Image exceeds Uke boot budget'
+    cp "$archive" "$result/"
+fi
 cp "$out/arch/arm64/boot/Image" "$out/arch/arm64/boot/dts/qcom/sm7675-xiaomi-uke.dtb" \
     "$out/System.map" "$out/Module.symvers" "$out/certs/signing_key.x509" "$result/"
 cp "$out/.config" "$result/config"
 printf '%s\n' "$release" >"$result/kernel.release"
 (cd "$result"; sha256sum Image sm7675-xiaomi-uke.dtb System.map Module.symvers config kernel.release modules.tar.zst signing_key.x509 >SHA256SUMS)
+if [[ -n ${SENEMOS_INITRAMFS_COMMON:-} ]]; then (cd "$result"; sha256sum boot-initramfs.cpio.xz >> SHA256SUMS); fi
 printf 'UKE_BUILD_STAGE module_install_compress elapsed_s=%d\n' "$((SECONDS - started))"
 if [[ $mode != --image-only ]]; then
     package_kernel "$result"
