@@ -93,13 +93,27 @@ static void pm_runtime_put(struct device *d)
 }
 #define pm_runtime_put_noidle pm_runtime_put
 
+typedef uint32_t u32;
+#define GENMASK(h, l) (BIT((h) + 1) - BIT(l))
 #include "swr-versions.h"
 enum { MASTER_ID_TX = 3, SWRM_COMP_SW_RESET = 1 };
 struct qcom_swrm_ctrl {
 	int version, irq, enumeration;
 	struct { int controller_id; } bus;
 	int (*reg_write)(struct qcom_swrm_ctrl *, int, int);
+	int (*reg_read)(struct qcom_swrm_ctrl *, int, u32 *);
+	enum sdw_slave_status status[SDW_MAX_DEVICES + 1];
+	u32 slave_status, hardware;
+	int read_error;
+	unsigned int reads;
 };
+static int read_status(struct qcom_swrm_ctrl *ctrl, int reg, u32 *val)
+{
+	assert(reg == SWRM_MCP_SLV_STATUS);
+	ctrl->reads++;
+	*val = ctrl->hardware;
+	return ctrl->read_error;
+}
 static int init_first, init_next, reset_error, irq_depth, writes;
 static int qcom_swrm_init(struct qcom_swrm_ctrl *ctrl)
 {
@@ -234,8 +248,54 @@ static void test_soundwire(unsigned int hw_version, bool supported)
 	}
 }
 
+static void test_soundwire_alerts(void)
+{
+	for (int dev = 1; dev <= SDW_MAX_DEVICES; dev++) {
+		int other = dev == SDW_MAX_DEVICES ? 1 : dev + 1;
+		u32 shift = dev * SWRM_MCP_SLV_STATUS_SZ;
+		u32 attached = SDW_SLAVE_ATTACHED << shift;
+		u32 alert = SDW_SLAVE_ALERT << shift;
+		u32 peer = SDW_SLAVE_ATTACHED << (other * SWRM_MCP_SLV_STATUS_SZ);
+		struct qcom_swrm_ctrl ctrl = {
+			.reg_read = read_status,
+			.hardware = attached | peer,
+		};
+
+		qcom_swrm_get_device_status(&ctrl);
+		assert(qcom_swrm_get_alert_slave_dev_num(&ctrl) == -EINVAL);
+		assert(ctrl.slave_status == (attached | peer));
+
+		/* A second device detached in the same frame. Only the
+		 * selected alert has been reported to the SoundWire core.
+		 */
+		ctrl.hardware = alert;
+		assert(qcom_swrm_get_alert_slave_dev_num(&ctrl) == dev);
+		assert(ctrl.status[dev] == SDW_SLAVE_ALERT);
+		assert(ctrl.status[other] == SDW_SLAVE_ATTACHED);
+		assert(ctrl.slave_status == (alert | peer));
+		assert(ctrl.reads == 3);
+
+		/* The next enumeration IRQ must notice return to the
+		 * original hardware state, even after a brief alert.
+		 */
+		ctrl.hardware = attached | peer;
+		assert(ctrl.slave_status != ctrl.hardware);
+		qcom_swrm_get_device_status(&ctrl);
+		assert(ctrl.status[dev] == SDW_SLAVE_ATTACHED);
+		assert(ctrl.slave_status == (attached | peer));
+
+		ctrl.hardware = alert;
+		ctrl.read_error = SDW_CMD_FAIL;
+		assert(qcom_swrm_get_alert_slave_dev_num(&ctrl) == -EIO);
+		assert(ctrl.slave_status == (attached | peer));
+		assert(ctrl.status[dev] == SDW_SLAVE_ATTACHED);
+	}
+	puts("SoundWire alert, peer and return-to-attached checks passed");
+}
+
 static void test_links(void)
 {
+	test_soundwire_alerts();
 	/* Hardware version register, independent of the DT compatible. */
 	test_soundwire(0x02010000, true);
 	test_soundwire(0x02000000, true);
