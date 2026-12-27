@@ -116,6 +116,14 @@ int main(void)
 
     assert(dpu_hw_ctl_reset_intf_cfg_v1(&ctl, &standalone) == 0);
     assert(ctl.clears == 4);
+    dpu_reg_write(&ctl.hw, CTL_WB_ACTIVE, BIT(1) | BIT(2));
+    ctl.hw.sticky_offset = CTL_WB_ACTIVE;
+    ctl.hw.sticky_bits = BIT(1);
+    assert(dpu_hw_ctl_reset_intf_cfg_v1(&ctl, &standalone) == -EIO);
+    assert(dpu_reg_read(&ctl.hw, CTL_WB_ACTIVE) == (BIT(1) | BIT(2)));
+    ctl.hw.sticky_bits = 0;
+    assert(!dpu_hw_ctl_reset_intf_cfg_v1(&ctl, &standalone));
+    assert(dpu_reg_read(&ctl.hw, CTL_WB_ACTIVE) == BIT(2));
 }
 C
 } > "$work/test.c"
