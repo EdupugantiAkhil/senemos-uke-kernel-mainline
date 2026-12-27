@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: GPL-2.0-only
 # Offline. gawk -v mode=init|session|pair|video -f eva-retirement.awk capture
+# Packed ioctl: -v mode=motion -v geometry=1920x1080 -v drain=1 -v handoff=1
 # Accept one ordered ftrace block with a single task, function entry,
 # device-filtered dma_alloc/dma_free and iommu:unmap. Do not enable
 # io_page_fault. A pass concerns ownership only, not image correctness.
@@ -36,9 +37,20 @@ BEGIN {
           "uke_eva_pas_retire uke_eva_dma_release uke_eva_power_off",fn)
     split("4194304 3145728 11112448 211200 460800 460800 43520 " \
           "460800 460800 43520 244 1024",size)
+    if (mode=="motion") {
+        if (drain!="1" || handoff!="1") reject("incomplete motion checks")
+        # UKE_EVA_ESTIMATE_MOTION uses padded coherent images internally.
+        # Match the configured feature texture and GCE settings for each pair.
+        if (geometry=="640x480") { size[4]=211200; image=460800 }
+        else if (geometry=="1280x720") { size[4]=231680; image=1413120 }
+        else if (geometry=="1920x1080") { size[4]=237824; image=3133440 }
+        else if (geometry=="3840x2160") { size[4]=276224; image=12533760 }
+        else reject("motion geometry")
+        size[5]=size[6]=size[8]=size[9]=image
+    } else if (geometry!="") reject("unexpected geometry")
     if (mode=="init") count=split("1",order)
     else if (mode=="session") count=split("2 1",order)
-    else if (mode=="pair" || mode=="video")
+    else if (mode=="pair" || mode=="video" || mode=="motion")
         count=split("5 6 7 8 9 10 11 12 3 4 2 1",order)
     else reject("mode")
     if (drain!="" && drain!="1") reject("drain option")
@@ -101,6 +113,10 @@ state!=2 || /^#/ || !NF { next }
     stamp=$4+0
     irq=substr($3,3,1)
     if (irq!="." && !(irq=="s" && $5=="unmap:")) reject("interrupt context")
+}
+mode=="motion" && events==1 {
+    if ($5!="sm7675_eva_motion_ioctl") reject("missing motion request")
+    next
 }
 handoff && $5=="dev_pm_genpd_set_hwmode" {
     if (!changes && phase==1 && !current && allocated==1) changes=1
