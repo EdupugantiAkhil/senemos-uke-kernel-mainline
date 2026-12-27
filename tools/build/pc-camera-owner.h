@@ -357,10 +357,12 @@ static void sm7675_eva_finish(struct sm7675_eva_native *eva)
 #define mutex_lock(l) do { assert(!*(l)); *(l) = true; } while (0)
 #define kvmalloc(...) (&video_byte)
 #define kvfree(p) ((void)(p))
-#define sm7675_eva_load_video(d,v) ((v) == &video_byte ? 0 : -EINVAL)
+static int video_error;
+static unsigned int submitted_video;
+#define sm7675_eva_load_video(d,v) ((v) == &video_byte ? video_error : -EINVAL)
 #define try_module_get(m) true
 #define uke_eva_vpu5_test_session(...) (sessions++, 0)
-#define sm7675_eva_test_dme(...) (pairs++, 0)
+#define sm7675_eva_test_dme(e,v) (submitted_video += ((v) == &video_byte), pairs++, 0)
 #include "eva-session.h"
 
 static void run_command(const char *cmd, int error)
@@ -447,7 +449,7 @@ static void exercise_session_gate(void)
 	respond = true;
 	run_command("run-dme-pair", 0);
 	run_command("run-dme-video", 0);
-	assert(pairs == 2 && trial.dme_result == 0);
+	assert(pairs == 2 && submitted_video == 1 && trial.dme_result == 0);
 #ifdef TEST_EVA_LOCAL
 	static u32 foreign[RAM / 4];
 
@@ -500,7 +502,26 @@ static void exercise_session_gate(void)
 	run_command("run-local-session", 0);
 	assert(sessions == 3 && sleeps == 2);
 	run_command("run-local-dme-pair", 0);
-	assert(pairs == 4 && sleeps == 2);
+	assert(pairs == 4 && submitted_video == 1 && sleeps == 2);
+#ifdef TEST_EVA_LOCAL_VIDEO
+	{
+		const char *cmd = "run-local-dme-video";
+		int before = power_ons;
+
+		video_error = -EINVAL;
+		assert(selftest_store(&ipc_dev.dev, NULL, cmd, strlen(cmd)) == -EINVAL);
+		assert(!trial.held && !trial.owner_lock && !trial.link_initialized);
+		assert(!local_in_use && !refs && !maps && power_ons == before);
+		video_error = 0;
+		delay_ack = 8;
+		run_command(cmd, -ENOLINK);
+		assert(pairs == 4 && submitted_video == 1 && sleeps == 7);
+		delay_ack = 2;
+		run_command(cmd, 0);
+		assert(pairs == 5 && submitted_video == 2 && sleeps == 2);
+		puts("Private DME video input, fresh ACK and retirement gates passed");
+	}
+#endif
 	delay_ack = 0;
 	assert(!local_in_use && !memcmp(foreign, image, RAM));
 	puts("CVP delayed ACK, timeout, six invalid transitions and safe retirement passed");

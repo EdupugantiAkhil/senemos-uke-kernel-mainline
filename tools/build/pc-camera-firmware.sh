@@ -156,6 +156,9 @@ if grep -q "^static int eva_ipc_start(" "$media/sm7675-eva-platform.c"; then
         owner_flags+=(-DTEST_EVA_LOCAL)
         if grep -Fq 'uke_eva_ipc, "local-v2"' "$media/sm7675-eva-platform.c"; then
             owner_flags+=(-DTEST_EVA_DELAYED_ACK)
+            if grep -Fq 'sysfs_streq(buf, "run-local-dme-video")' "$media/sm7675-eva-platform.c"; then
+                owner_flags+=(-DTEST_EVA_LOCAL_VIDEO)
+            fi
         fi
     fi
 fi
