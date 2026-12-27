@@ -8,6 +8,28 @@ ulimit -c 0
 ulimit -f 8192
 frames=120
 size=$((192*108*3/2))
+# A stream can keep its frame count while repeating or skipping a PTS.
+# The V4L2 boundary can round timestamps to microseconds. Compare each
+# timestamp to the first, avoiding accumulation of per-frame rounding.
+check_pts() {
+    awk -v frames="$frames" '
+        /GstIdentity:coded: last-message = chain / {
+            if (end || !match($0,/pts: [0-9]+:[0-5][0-9]:[0-5][0-9][.][0-9]{9},/)) {
+                bad=1; exit
+            }
+            split(substr($0,RSTART+5,RLENGTH-6),t,/[:.]/)
+            ns=((t[1]*60+t[2])*60+t[3])*1000000000+t[4]
+            if (n==0) start=ns
+            error=(ns-start)*60-n*1000000000
+            if (error>60000 || error< -60000) {bad=1; exit}
+            n++
+        }
+        /^Got EOS from element / {end++}
+        END {
+            if (bad || end!=1 || n!=frames) exit 1
+            printf "coded_frames=%d pts_hz=60\n", n
+        }' "$1"
+}
 check_frames() {
     [[ $(stat -c %s "$1") == $((frames*size)) && $(stat -c %s "$2") == $((frames*size)) ]] || return 1
     # Compare luma and chroma and follow the bright moving ball in presentation order.
@@ -76,11 +98,32 @@ if [[ ${1:-} == --compare && $# == 3 ]]; then
     check_frames "$2" "$3"
     exit
 fi
-[[ $# -ge 1 && $# -le 2 && $1 == "$(uname -r)" && $EUID != 0 ]] || exit 64
+if [[ ${1:-} == --check-pts && $# == 2 ]]; then
+    check_pts "$2"
+    exit
+fi
+[[ $# -ge 1 && $# -le 3 && $1 == "$(uname -r)" && $EUID != 0 ]] || exit 64
 mode=${2-fhd}
+codecs=(h264 h265)
+if [[ $# == 3 ]]; then
+    [[ $3 == h264 || $3 == h265 ]] || exit 64
+    codecs=("$3")
+fi
+pace=()
+options=()
+tally=()
+verbosity=-q
+case $mode in
+    fhd60|uhd60)
+        pace=(identity sync=true !)
+        options=(output-io-mode=dmabuf capture-io-mode=dmabuf)
+        tally=(identity name=coded silent=false !)
+        verbosity=-v ;;
+esac
 case $mode in
     fhd) geometry=width=1920,height=1080; rate=120 ;;
-    uhd) geometry=width=3840,height=2160; rate=60 ;;
+    fhd60) geometry=width=1920,height=1080; rate=60 ;;
+    uhd|uhd60) geometry=width=3840,height=2160; rate=60 ;;
     *) exit 64 ;;
 esac
 grep -Fxqz xiaomi,uke /proc/device-tree/compatible
@@ -92,7 +135,7 @@ trap 'find "$work" -xdev -depth -delete' EXIT
 (( $(awk '/MemAvailable:/ {print $2}' /proc/meminfo)>1048576 ))
 branch=(queue max-size-buffers=4 max-size-bytes=0 max-size-time=0)
 sample=(videoscale ! video/x-raw,format=NV12,width=192,height=108 ! filesink sync=false)
-for codec in h264 h265; do
+for codec in "${codecs[@]}"; do
     enc=$(find_factory encoder enc "$codec")
     dec=$(find_factory decoder dec "$codec")
     echo "$codec $enc $dec $geometry rate=$rate"
@@ -100,19 +143,24 @@ for codec in h264 h265; do
         num-buffers="$frames" ! "video/x-raw,format=NV12,$geometry,framerate=$rate/1" ! tee name=t
         t. ! "${branch[@]}" ! "${sample[@]}" location="$work/ref" t. ! "${branch[@]}")
     output=("$dec" ! "video/x-raw,format=NV12,$geometry" ! "${sample[@]}" location="$work/out")
-    if [[ $mode == fhd ]]; then
-        timeout -k 3 30 gst-launch-1.0 -q "${source[@]}" ! "$enc" ! "${codec}parse" ! "${output[@]}"
+    if [[ $mode == fhd* ]]; then
+        timeout -k 3 30 gst-launch-1.0 "$verbosity" "${source[@]}" ! "${pace[@]}" \
+            "$enc" "${options[@]}" ! "${codec}parse" ! "${tally[@]}" "${output[@]}" >"$work/log"
     else
         # A 3840x2160 pair at 60 fps exceeds the shared SM7675 macroblock budget.
         # Finish encoding and release the session before opening the decoder.
         (( $(awk '/MemAvailable:/ {print $2}' /proc/meminfo)>2097152 ))
         (( $(df -B1 --output=avail "$work" | tail -1)>268435456 ))
-        timeout -k 3 40 gst-launch-1.0 -q "${source[@]}" ! "$enc" \
+        timeout -k 3 40 gst-launch-1.0 "$verbosity" "${source[@]}" ! "${pace[@]}" "$enc" "${options[@]}" \
             extra-controls='controls,video_bitrate=(int)18000000,video_peak_bitrate=(int)28000000,video_b_frames=(int)0' \
             ! "${codec}parse" ! "video/x-$codec,stream-format=byte-stream,alignment=au" \
-            ! filesink sync=false location="$work/stream"
+            ! "${tally[@]}" filesink sync=false location="$work/stream" >"$work/log"
         [[ -s $work/stream && $(find_factory decoder dec "$codec") == "$dec" ]]
         timeout -k 3 40 gst-launch-1.0 -q filesrc location="$work/stream" ! "${codec}parse" ! "${output[@]}"
+    fi
+    if [[ $verbosity == -v ]]; then
+        check_pts "$work/log"
+        grep '^Execution ended after ' "$work/log"
     fi
     check_frames "$work/ref" "$work/out"
 done
