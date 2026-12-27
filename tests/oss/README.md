@@ -147,7 +147,11 @@ controller and execution domains are both off after each successful stop.
 
 Build `tests/media/eva-of-layout.rs` with `rustc --edition=2021` on the
 PC. Pass the image width and height as decimal arguments. The result
-estimates the OFExt persist2 allocation alone. The command accepts widths
+separates the per-resolution OFExt persist2 requirement from the larger
+session reservation. Add `--nv12` for the 13 requirements of the linear
+NV12 half-scale profile without optional buffer 44. The IDs describe
+memory requirements only. They do not identify firmware descriptor
+positions or total memory usage. The command accepts widths
 128 through 1920 in steps of four and heights 128 through 1440 in steps
 of eight. It issues no hardware commands. Use `rustc --edition=2021 --test`
 on the same source to check layout, bounds and alignment.
