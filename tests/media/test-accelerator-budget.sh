@@ -165,3 +165,43 @@ grep -Fxq 'START gpu 255000000 3400' data
 sed -i '/Total/d' gpu
 if accelerator_counters STOP >/dev/null; then exit 1; fi
 echo 'Validated paired energy and frequency checks'
+
+# A complete reading can take more than 50 ms. Advance a simulated clock
+# while measuring. Verify that the cost does not accumulate for 30 s.
+(
+    sed -e 's@/proc/uptime@uptime@g' \
+        -e 's@/sys/class/backlight/uke-backlight/actual_brightness@backlight@g' \
+        -e 's@/sys/class/power_supply/qcom-battmgr-bat/temp@temperature@g' \
+        "$here/accelerator-budget.sh" >timed
+    source ./timed
+    accelerator_limits() { :; }
+    accelerator_counters() { :; }
+    echo 533 >backlight
+    echo 310 >temperature
+    clock_now() { printf '%d.%02d' "$((ticks/100))" "$((ticks%100))"; }
+    advance() {
+        ticks=$((ticks + $1))
+        printf '%s 0.00\n' "$(clock_now)" >uptime
+    }
+    sleep() {
+        local delay=${1%s}
+        [[ $delay == 1 ]] && delay=1.00
+        [[ $delay =~ ^[01][.][0-9]{2}$ ]] || return 1
+        advance "$((10#${delay/./}))"
+    }
+    read_discharge_sample() {
+        local start
+        start=$(clock_now)
+        advance "$cost"
+        printf 'DISCHARGE_SAMPLE %s %s -1100000 4000000 0 0 0\n' "$start" "$(clock_now)"
+    }
+    ticks=9876 cost=6
+    advance 0
+    sample_accelerator_budget timed 30 >measured
+    awk '$1=="DISCHARGE_SAMPLE" {if ($2!=98.76+n++) bad++} END {exit bad||n!=31}' measured
+    ticks=9876 cost=101
+    advance 0
+    if sample_accelerator_budget timed 30 >late; then exit 1; fi
+    test "$(grep -c '^DISCHARGE_SAMPLE ' late)" = 1
+)
+echo 'Validated absolute sampling deadlines and refused missed intervals'

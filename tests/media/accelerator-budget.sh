@@ -53,7 +53,7 @@ accelerator_counters() {
 sample_accelerator_budget() (
     set -euo pipefail
     export LC_ALL=C
-    local label=$1 seconds=$2 boot light temp n
+    local label=$1 seconds=$2 boot light temp n stamp ignored deadline delay
     [[ $label =~ ^[a-z0-9._-]{1,64}$ && $seconds =~ ^[1-9][0-9]{1,3}$ ]]
     (( seconds >= 30 && seconds <= 1800 ))
     boot=$(sha256sum /proc/sys/kernel/random/boot_id)
@@ -62,10 +62,23 @@ sample_accelerator_budget() (
     printf 'WINDOW %s %s %s %s %s\n' "$label" "${boot%% *}" "$(uname -r)" "$(getconf CLK_TCK)" "$seconds"
     accelerator_limits START || exit
     accelerator_counters START || exit
+    # /proc/uptime and the sample bounds use the same boot clock. Sleeping
+    # a full second after each read would include all read latencies.
+    read -r stamp ignored </proc/uptime || exit
+    [[ $stamp =~ ^[0-9]+[.][0-9]{2}$ ]] || exit 65
+    deadline=$((10#${stamp/./}))
     for ((n=0;n<=seconds;n++)); do
         printf 'CONDITION %s %s\n' "$(<"$light")" "$(<"$temp")"
         read_discharge_sample || exit
-        if (( n<seconds )); then sleep 1 || exit; fi
+        if (( n<seconds )); then
+            read -r stamp ignored </proc/uptime || exit
+            [[ $stamp =~ ^[0-9]+[.][0-9]{2}$ ]] || exit 65
+            deadline=$((deadline+100))
+            delay=$((deadline-10#${stamp/./}))
+            (( delay>0 && delay<=100 )) || exit 65
+            printf -v delay '%d.%02d' "$((delay/100))" "$((delay%100))"
+            sleep "$delay" || exit
+        fi
     done
     accelerator_counters STOP || exit
     accelerator_limits STOP || exit
