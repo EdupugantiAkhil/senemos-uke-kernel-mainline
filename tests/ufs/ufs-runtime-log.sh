@@ -7,9 +7,13 @@ trace_mode=0
 if [[ ${1:-} == --hibern8-trace ]]; then
     trace_mode=1
     shift
+elif [[ ${1:-} == --esi || ${1:-} == --wired ]]; then
+    trace_mode=${1#--}
+    shift
 fi
 if (( $# == 0 )); then
     printf 'Usage: %s ssh [options] user@uke\n' "$0" >&2
+    printf '       %s --wired|--esi ssh [options] user@uke\n' "$0" >&2
     printf '       %s --hibern8-trace ssh [options] user@uke sudo -n\n' "$0" >&2
     exit 2
 fi
@@ -95,6 +99,69 @@ read_load() {
         wait "$pid" || status=1
     done
     return "$status"
+}
+
+# Count CPU columns only, never MSI numbers or the GIC interrupt ID.
+irq_counts() {
+    awk 'NR==1 {cpus=NF;next}
+        $NF=="ufshcd" || $NF=="qcom-mcq-esi" {
+            sum=0
+            for(i=2;i<=cpus+1;i++) {
+                if ($i !~ /^[0-9]+$/) exit 2
+                sum+=$i
+            }
+            if ($NF=="ufshcd") {wired++; total+=sum}
+            else {vectors++; esi+=sum}
+        }
+        END {if(wired!=1) exit 3; printf "%.0f %d %.0f\n",total,vectors,esi}' /proc/interrupts
+}
+
+check_completions() {
+    local requested=$1 have_parent=0 opt=unavailable start wired vectors esi end w n e
+    local readers r pid failed signature expected block_count
+    local -a pids
+    [[ ! -e "$dt/soc/ufshc@1d84000/msi-parent" ]] || have_parent=1
+    if [[ -r /sys/module/ufs_qcom/parameters/uke_esi ]]; then
+        opt=$(< /sys/module/ufs_qcom/parameters/uke_esi)
+    fi
+    start=$(irq_counts) || fail 'Cannot identify UFS interrupt counters.'
+    read -r wired vectors esi <<<"$start"
+    printf 'msi_parent=%s opt_in=%s wired_irqs=%s esi_vectors=%s esi_irqs=%s\n' \
+        "$have_parent" "$opt" "$wired" "$vectors" "$esi"
+    if [[ $requested == esi ]]; then
+        [[ $have_parent == 1 && $opt == Y && $vectors -gt 0 ]] || fail 'ESI trial is inactive.'
+    else
+        (( vectors == 0 )) || fail 'Expected wired completions.'
+    fi
+    expected=$(timeout 8 dd if="$sample" iflag=direct bs=4096 count=4096 status=none | sha256sum)
+    printf 'sample_sha256=%s\n' "${expected%% *}"
+    for readers in 1 8 32; do
+        wait_for_hibern8 >/dev/null
+        start=$(irq_counts)
+        read -r wired n esi <<<"$start"
+        [[ $n == "$vectors" ]] || fail 'ESI vector inventory changed.'
+        block_count=$((4096 / readers))
+        pids=()
+        failed=0
+        for ((r=0;r<readers;r++)); do
+            read_blocks "$block_count" "$((r * block_count))" >/dev/null &
+            pids+=("$!")
+        done
+        for pid in "${pids[@]}"; do wait "$pid" || failed=1; done
+        (( !failed )) || fail 'A direct read timed out or failed.'
+        end=$(irq_counts)
+        read -r w n e <<<"$end"
+        [[ $n == "$vectors" && $boot == "$(< /proc/sys/kernel/random/boot_id)" ]] || fail 'Interrupt inventory or boot changed.'
+        printf 'readers=%s bytes=16777216 wired_delta=%s esi_delta=%s\n' "$readers" "$((w-wired))" "$((e-esi))"
+        if [[ $requested == esi ]]; then
+            (( e > esi )) || fail 'No ESI activity.'
+        else
+            (( w > wired )) || fail 'No wired UFS activity.'
+        fi
+        signature=$(timeout 8 dd if="$sample" iflag=direct bs=4096 count=4096 status=none | sha256sum)
+        [[ $signature == "$expected" ]] || fail 'Sample changed.'
+    done
+    wait_for_hibern8 >/dev/null
 }
 
 trace_dev_number() {
@@ -189,6 +256,10 @@ boot=$(< /proc/sys/kernel/random/boot_id)
 dd --version >/dev/null
 timeout --version >/dev/null
 printf '# Linux %s, direct reads from %s\n' "$(uname -r)" "${sample##*/}"
+if [[ $trace_mode == esi || $trace_mode == wired ]]; then
+    check_completions "$trace_mode"
+    exit
+fi
 printf 'phase\truntime_pm\tlink\tgear\tclock_hz\n'
 if (( trace_mode )); then
     trace_hibern8
