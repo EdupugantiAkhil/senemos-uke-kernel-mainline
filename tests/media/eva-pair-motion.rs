@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: GPL-2.0-only
 //! Validate a single sm7675-eva selftest_status + dme_status snapshot on the PC.
 //! The driver's 640x480 pair contains a synthetic (+16,+8) translation.
+//! Pass --park-joy only for the hash-checked natural video command.
 //! Check both mapping conventions, requiring one consistent direction.
 #![forbid(unsafe_code)]
 use std::io::{self, Read};
 
-fn report(text: &str) -> Option<(i32, f64)> {
+fn report(text: &str, natural: bool) -> Option<(i32, f64)> {
     let mut lines = text.lines();
     if lines.next()? != "init=0 stop=0 retained=0" || lines.next()? != "result=0 frames=2" {
         return None;
@@ -46,8 +47,18 @@ fn report(text: &str) -> Option<(i32, f64)> {
     let sy = f64::from(height) / 480.0;
     let mut errors = [0.0f64; 2];
     // Fitted Codec2 centered transform, evaluated directly in the DME domain.
-    for x in [64., 320., 576.] {
-        for y in [64., 240., 416.] {
+    // Independent luma matching on the pinned frames 0 and 3 leaves six
+    // points with a mean absolute error margin of at least two levels.
+    for (i, x) in [64., 320., 576.].into_iter().enumerate() {
+        for (j, y) in [64., 240., 416.].into_iter().enumerate() {
+            let (rx, ry) = if natural {
+                if i == 0 {
+                    continue;
+                }
+                ([[-7., -7., -8.], [-9., -7., -8.]][i - 1][j], -1.)
+            } else {
+                (16., 8.)
+            };
             let u = (x + 320.) * sx;
             let v = (y + 240.) * sy;
             let w = h[6] * u + h[7] * v + h[8];
@@ -60,9 +71,7 @@ fn report(text: &str) -> Option<(i32, f64)> {
                 return None;
             }
             for (peak, sign) in errors.iter_mut().zip([1., -1.]) {
-                *peak = peak
-                    .max((dx - sign * 16.).abs())
-                    .max((dy - sign * 8.).abs());
+                *peak = peak.max((dx - sign * rx).abs()).max((dy - sign * ry).abs());
             }
         }
     }
@@ -73,10 +82,17 @@ fn report(text: &str) -> Option<(i32, f64)> {
 }
 
 fn main() {
+    let mut args = std::env::args_os().skip(1);
+    let natural = match (args.next(), args.next()) {
+        (None, None) => false,
+        (Some(flag), None) if flag == "--park-joy" => true,
+        _ => std::process::exit(2),
+    };
+    let points = if natural { 6 } else { 9 };
     let mut text = String::new();
     if io::stdin().take(4097).read_to_string(&mut text).is_ok() && text.len() <= 4096 {
-        if let Some((direction, peak)) = report(&text) {
-            println!("DME points=9 direction={direction} max_axis_error_px={peak:.6}");
+        if let Some((direction, peak)) = report(&text, natural) {
+            println!("DME points={points} direction={direction} max_axis_error_px={peak:.6}");
             return;
         }
     }
@@ -98,9 +114,16 @@ fn validate_motion() {
         s
     };
     let valid = sample(8., 4., 1.);
-    assert_eq!(report(&valid), Some((1, 0.)));
-    assert_eq!(report(&sample(-8., -4., 1.)), Some((-1, 0.)));
-    assert_eq!(report(&sample(9., 3., 1.)), Some((1, 2.)));
+    assert_eq!(report(&valid, false), Some((1, 0.)));
+    assert_eq!(report(&sample(-8., -4., 1.), false), Some((-1, 0.)));
+    assert_eq!(report(&sample(9., 3., 1.), false), Some((1, 2.)));
+    let video = sample(-4., -0.5, 1.);
+    assert_eq!(report(&video, true), Some((1, 1.)));
+    assert_eq!(report(&sample(4., 0.5, 1.), true), Some((-1, 1.)));
+    assert!(report(&sample(-3., -0.5, 1.), true).is_none());
+    assert!(report(&sample(0., 0., 1.), true).is_none());
+    assert!(report(&video, false).is_none());
+    assert!(report(&valid, true).is_none());
     for bad in [
         sample(9.1, 4., 1.),
         sample(8., -4., 1.),
@@ -115,6 +138,6 @@ fn validate_motion() {
         valid.replace("frame=0", "frame=1"),
         valid[..valid.len() - 2].to_string(),
     ] {
-        assert!(report(&bad).is_none());
+        assert!(report(&bad, false).is_none());
     }
 }
