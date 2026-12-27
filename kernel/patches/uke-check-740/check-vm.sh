@@ -122,6 +122,8 @@ cat > init.c <<'C'
 #include <stdio.h>
 #include <string.h>
 #include <sys/reboot.h>
+#include <sys/mount.h>
+#include <sys/stat.h>
 #include <sys/syscall.h>
 #include <sys/utsname.h>
 #include <unistd.h>
@@ -138,6 +140,27 @@ static const char *const modules[] = {
 #include "vm-usb-profiles.c"
 #endif
 
+static int check_ufs_option(void)
+{
+    const char path[] = "/sys-ufs/module/ufs_qcom/parameters/uke_esi";
+    struct stat st;
+    char value[4];
+    int fd;
+
+    if (mkdir("/sys-ufs", 0700) ||
+        mount("none", "/sys-ufs", "sysfs", MS_NOSUID | MS_NOEXEC | MS_NODEV | MS_RDONLY, NULL))
+        return -1;
+    fd = open(path, O_RDONLY);
+    if (fd < 0 || fstat(fd, &st) || (st.st_mode & 0777) != 0444 ||
+        read(fd, value, sizeof(value)) != 2 ||
+        memcmp(value, PROFILES ? "Y\n" : "N\n", 2) || close(fd))
+        return -1;
+    if (umount("/sys-ufs") || rmdir("/sys-ufs"))
+        return -1;
+    printf("PASS UFS ESI read-only probe parameter %c\n", value[0]);
+    return 0;
+}
+
 int main(void)
 {
     struct utsname info;
@@ -147,6 +170,8 @@ int main(void)
     for (unsigned int i = 0; i < sizeof(modules) / sizeof(modules[0]); i++) {
         const char *opts = "";
 #if PROFILES
+        if (!strcmp(modules[i], "/ufs_qcom.ko"))
+            opts = "uke_esi=1";
         if (!strcmp(modules[i], "/msm.ko"))
             opts = "a732_ifpc_trial=0 o82_hdr10_trial=1 cliffs_wb_dnsc=1 o82_live_render_size=1 dp_dsc_adaptive_bpp=1 dp_mst_dsc_adaptive_bpp=0";
 #endif
@@ -160,6 +185,10 @@ int main(void)
             goto fail;
         }
         close(fd);
+        if (!strcmp(modules[i], "/ufs_qcom.ko") && check_ufs_option()) {
+            puts("FAIL UFS ESI probe parameter");
+            goto fail;
+        }
         printf("Loaded %s\n", modules[i]);
     }
 #if APPNODES
@@ -232,9 +261,11 @@ else
 fi
 if ((general)); then
     grep -aF "PASS " serial.log || :
+    grep -aqF "PASS UFS ESI read-only probe parameter N" serial.log
     grep -aqF "PASS CAKE root qdisc" serial.log || { tail -45 serial.log; exit 1; }
 fi
 if ((profiles)); then
+    grep -aF "PASS UFS ESI read-only probe parameter Y" serial.log
     grep -aF "PASS USB profiles" serial.log || { tail -40 serial.log; exit 1; }
     grep -aF "PASS MSM display and GPU parameter readback" serial.log
     grep -aF "PASS UVC configfs" serial.log
