@@ -379,6 +379,104 @@ static void dm_io(int ctrl)
 }
 
 /* Exercise Linux PMD sharing prerequisites independently of Android PTSHARE. */
+/* Local arm64 UAPI, independent of MAP_HUGETLB. */
+#ifndef MAP_PT_SHARED
+#define MAP_PT_SHARED 0x200000
+#endif
+
+static int has_pte(const void *addr)
+{
+	uint64_t entry;
+	int fd = open("/proc/self/pagemap", O_RDONLY);
+	off_t offset = (uintptr_t)addr / sysconf(_SC_PAGESIZE) * sizeof(entry);
+
+	CHECK(fd >= 0 && pread(fd, &entry, sizeof(entry), offset) == sizeof(entry));
+	close(fd);
+	return entry >> 63;
+}
+
+static int pt_shared(const void *addr)
+{
+	FILE *file = fopen("/proc/self/smaps", "r");
+	char line[1024];
+	unsigned long start, end;
+	int found = 0, shared = -1;
+
+	CHECK(file);
+	while (fgets(line, sizeof(line), file)) {
+		if (sscanf(line, "%lx-%lx", &start, &end) == 2)
+			found = (uintptr_t)addr >= start && (uintptr_t)addr < end;
+		if (found && !strncmp(line, "VmFlags:", 8)) {
+			shared = !!strstr(line, " sp ");
+			break;
+		}
+	}
+	fclose(file);
+	CHECK(shared >= 0);
+	return shared;
+}
+
+static void ptshare_test(void)
+{
+	const size_t span = 2UL << 20, last = span - 4096;
+	const int flags = MAP_PRIVATE | MAP_PT_SHARED;
+	int fd = open("/ptshare", O_CREAT | O_EXCL | O_RDWR, 0600);
+	int status, ready[2], resume[2];
+	char token, *p;
+	pid_t child;
+
+	CHECK(fd >= 0 && !ftruncate(fd, span));
+	CHECK(pwrite(fd, "a", 1, 0) == 1 && pwrite(fd, "b", 1, last) == 1);
+	CHECK(mmap(NULL, span, PROT_WRITE, flags, fd, 0) == MAP_FAILED && errno == EINVAL);
+	CHECK(mmap(NULL, 4096, PROT_READ, flags, fd, 0) == MAP_FAILED && errno == EINVAL);
+	CHECK(mmap(NULL, span, PROT_READ, flags | MAP_ANONYMOUS, -1, 0) == MAP_FAILED);
+	CHECK(mmap(NULL, span, PROT_READ, MAP_SHARED | MAP_PT_SHARED, fd, 0) == MAP_FAILED);
+	CHECK(mmap(NULL, span, PROT_READ, flags | MAP_HUGETLB, fd, 0) == MAP_FAILED);
+	child = fork();
+	CHECK(child >= 0);
+	if (!child) {
+		CHECK(!setuid(65534));
+		CHECK(mmap(NULL, span, PROT_READ, flags, fd, 0) == MAP_FAILED && errno == EPERM);
+		_exit(0);
+	}
+	CHECK(waitpid(child, &status, 0) == child && !status);
+	p = mmap(NULL, span, PROT_READ, flags, fd, 0);
+	CHECK(p != MAP_FAILED && !((uintptr_t)p % span) && pt_shared(p));
+	CHECK(p[0] == 'a' && has_pte(p) && !has_pte(p + last));
+	CHECK(!pipe(ready) && !pipe(resume));
+	child = fork();
+	CHECK(child >= 0);
+	if (!child) {
+		CHECK(mmap(NULL, span, PROT_READ, flags, fd, 0) == MAP_FAILED && errno == EPERM);
+		CHECK(pt_shared(p) && p[last] == 'b' && has_pte(p));
+		CHECK(write(ready[1], "1", 1) == 1 && read(resume[0], &token, 1) == 1);
+		CHECK(!has_pte(p + last) && p[last] == 'z');
+		CHECK(!mprotect(p, 4096, PROT_READ | PROT_WRITE));
+		CHECK(!pt_shared(p) && !pt_shared(p + last));
+		p[0] = 'c';
+		CHECK(p[0] == 'c');
+		_exit(0);
+	}
+	CHECK(read(ready[0], &token, 1) == 1);
+	/* Only the child touched the last page. A shared page cache alone
+	 * would not install a PTE for that address in the parent. */
+	CHECK(has_pte(p + last));
+	CHECK(!ftruncate(fd, last) && !has_pte(p + last));
+	CHECK(pwrite(fd, "z", 1, last) == 1);
+	CHECK(write(resume[1], "1", 1) == 1);
+	CHECK(waitpid(child, &status, 0) == child && !status);
+	CHECK(pt_shared(p) && p[0] == 'a' && p[last] == 'z');
+	CHECK(!munmap(p + last, 4096) && !pt_shared(p));
+	CHECK(!munmap(p, last));
+	close(ready[0]);
+	close(ready[1]);
+	close(resume[0]);
+	close(resume[1]);
+	close(fd);
+	CHECK(!unlink("/ptshare"));
+	puts("PASS PTSHARE shared PTE, truncate, refault, fork COW, unmap and access checks");
+}
+
 static void huge_test(void)
 {
 	const size_t span = 1UL << 30;
@@ -762,6 +860,7 @@ int main(void)
 	dm_test();
 	netfilter_test();
 	fuse_test();
+	ptshare_test();
 	huge_test();
 	test_sleep();
 	puts("PASS mobile");
