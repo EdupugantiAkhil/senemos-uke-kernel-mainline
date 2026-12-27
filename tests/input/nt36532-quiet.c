@@ -27,8 +27,8 @@ bool decline(const u8 *data, const s32 *prev, s32 *next, size_t size, s32 floor)
 
 static struct nvt_uke_matrix got, ref;
 static struct nvt_uke_contacts output;
-static u8 packet[NVT_UKE_NODES * 2 + 1];
-static struct nvt_uke_frame frame = { .matrix_le = packet + 1, .scan_mode = 4 };
+static _Alignas(2) u8 packet[NVT_UKE_NODES * 2 + 1];
+static struct nvt_uke_frame frame = { .matrix_le = packet, .scan_mode = 4 };
 static unsigned int runs, swapped, contacts, dense, holds;
 static u32 state = 7;
 
@@ -41,8 +41,8 @@ static u32 random_word(void)
 static void put(unsigned int i, int v)
 {
 	assert(i < NVT_UKE_NODES && v >= INT16_MIN && v <= INT16_MAX);
-	packet[1 + 2 * i] = (u8)v;
-	packet[2 + 2 * i] = (u8)((u16)v >> 8);
+	packet[2 * i] = (u8)v;
+	packet[2 * i + 1] = (u8)((u16)v >> 8);
 }
 
 static void compare(void)
@@ -97,6 +97,32 @@ static void prepare(void)
 		got.rows[i] = ref.rows[i] = 100 * i;
 	for (i = 0; i < NVT_UKE_NODES; i++)
 		put(i, 0);
+}
+
+static void exercise_alignment(void)
+{
+	unsigned int last = NVT_UKE_NODES - 1;
+	int i;
+
+	/* An odd address must use the byte-safe C path, even mid-adaptation. */
+	assert(!nvt_uke_quiet_adapt(packet + 1, got.reference, got.delta,
+				    NVT_UKE_NODES, NVT_UKE_PEAK_UP));
+	for (i = 0; i < 2; i++) {
+		reset(true, true);
+		got.samples = ref.samples = NVT_UKE_CALIBRATION_FRAMES;
+		got.quiet = ref.quiet = 63;
+		put(last, -62);
+		compare();
+		assert(got.reference_in_delta);
+		if (i)
+			put(last, NVT_UKE_PEAK_UP);
+		memmove(packet + 1, packet, NVT_UKE_NODES * 2);
+		frame.matrix_le = packet + 1;
+		compare();
+		assert(!got.reference_in_delta && (got.quiet == 0) == i);
+		memset(packet, 0, sizeof(packet));
+		frame.matrix_le = packet;
+	}
 }
 
 static void exercise_boundaries(void)
@@ -176,6 +202,16 @@ static void exercise_extremes(void)
 {
 	unsigned int i;
 
+	/* The helper must also tolerate the full signed accumulator range. */
+	reset(true, true);
+	got.reference[0] = INT32_MIN;
+	got.reference[1] = INT32_MAX;
+	put(0, INT16_MAX);
+	put(1, INT16_MIN);
+	assert(nvt_uke_quiet_adapt(packet, got.reference, got.delta, NVT_UKE_NODES,
+				   INT32_MAX));
+	assert(got.delta[0] == INT32_MIN + ((int64_t)INT16_MAX * 32 - INT32_MIN) / 64);
+	assert(got.delta[1] == INT32_MAX + ((int64_t)INT16_MIN * 32 - INT32_MAX) / 64);
 	reset(true, true);
 	got.samples = ref.samples = NVT_UKE_CALIBRATION_FRAMES;
 	got.quiet = ref.quiet = 63;
@@ -247,6 +283,7 @@ int main(void)
 	assert(!nvt_uke_quiet_adapt(packet, got.reference, NULL, NVT_UKE_NODES, 70));
 	assert(!nvt_uke_quiet_adapt(packet, got.reference, got.delta, NVT_UKE_NODES - 1, 70));
 	assert(!nvt_uke_quiet_adapt(packet, got.reference, got.delta, NVT_UKE_NODES + 1, 70));
+	exercise_alignment();
 	exercise_boundaries();
 	exercise_span();
 	exercise_extremes();
