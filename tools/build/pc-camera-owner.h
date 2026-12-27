@@ -264,10 +264,13 @@ static void exercise_owner(void)
  * power, PAS, DMA and firmware endpoints below are stand-ins.
  */
 struct device_attribute;
+struct sm7675_eva_dme_stats { unsigned flags, domain_width, domain_height; uint64_t matrix[9]; };
 struct sm7675_eva_native {
 	struct { void *local_ipc; } dma;
 	bool held, owner_lock, link_initialized;
-	int dme_completed, dme_result, init_result, stop_result, dme_stats[2];
+	unsigned dme_completed;
+	int dme_result, init_result, stop_result;
+	struct sm7675_eva_dme_stats dme_stats[2];
 };
 static struct sm7675_eva_native trial;
 static bool respond;
@@ -333,9 +336,25 @@ static int peer_start(void)
 	return 0;
 }
 
+#ifdef TEST_EVA_DMA_FAULT
+static bool dma_error, fault_at_finish;
+#define qcom_uke_eva_faulted() dma_error
+#define sysfs_emit(buf, ...) snprintf(buf, 1024, __VA_ARGS__)
+#define sysfs_emit_at(buf, pos, ...) snprintf((buf) + (pos), 1024 - (pos), __VA_ARGS__)
+#include "pc-camera-vpu.h"
+#endif
+
 static void sm7675_eva_finish(struct sm7675_eva_native *eva)
 {
 	assert(eva->held && eva->owner_lock);
+#ifdef TEST_EVA_DMA_FAULT
+	if (fault_at_finish) {
+		assert(eva->dme_result == 0);
+		eva->dme_completed = 2;
+		eva->dme_stats[1].flags = 7;
+		dma_error = true;
+	}
+#endif
 	eva->held = eva->link_initialized = false;
 	eva->dma.local_ipc = NULL;
 	local_in_use = false;
@@ -374,6 +393,36 @@ static void run_command(const char *cmd, int error)
 	assert(!trial.held && !trial.owner_lock && !trial.link_initialized);
 	assert(before + 1 == finishes && !refs && !maps);
 }
+
+#ifdef TEST_EVA_DMA_FAULT
+static void exercise_late_fault(void)
+{
+	const char *blocked[] = { "run", "run-session", "run-dme-pair", "run-dme-video",
+		"run-local-init", "run-local-session", "run-local-dme-pair", "run-local-dme-video" };
+	int before = power_ons, submitted = pairs;
+	char buf[1024];
+
+	exercise_fault_transfer();
+	fault_at_finish = true;
+	run_command("run-local-dme-pair", -EIO);
+	fault_at_finish = false;
+	assert(dma_error && pairs == submitted + 1 && !local_in_use);
+	assert(trial.dme_result == -EIO && !trial.dme_completed && !trial.dme_stats[1].flags);
+	/* A fault raised after unlock must also hide an older successful pair. */
+	trial.dme_result = 0;
+	trial.dme_completed = 2;
+	assert(dme_status_show(&ipc_dev.dev, NULL, buf) == strlen("result=-5 frames=0\n"));
+	assert(!strcmp(buf, "result=-5 frames=0\n"));
+	for (unsigned i = 0; i < ARRAY_SIZE(blocked); i++)
+		assert(selftest_store(&ipc_dev.dev, NULL, blocked[i], strlen(blocked[i])) == -EIO);
+	assert(!trial.held && !trial.owner_lock && !local_in_use);
+	trial.held = true;
+	run_command("retry", 0);
+	assert(selftest_store(&ipc_dev.dev, NULL, "run", 3) == -EIO);
+	assert(power_ons == before + 1 && pairs == submitted + 1);
+	puts("EVA DMA fault: rejected late results, blocked eight entry points, allowed retirement");
+}
+#endif
 
 static void exercise_session_gate(void)
 {
@@ -521,6 +570,9 @@ static void exercise_session_gate(void)
 		assert(pairs == 5 && submitted_video == 2 && sleeps == 2);
 		puts("Private DME video input, fresh ACK and retirement gates passed");
 	}
+#ifdef TEST_EVA_DMA_FAULT
+	exercise_late_fault();
+#endif
 #endif
 	delay_ack = 0;
 	assert(!local_in_use && !memcmp(foreign, image, RAM));

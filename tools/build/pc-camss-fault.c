@@ -7,11 +7,17 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <string.h>
 
 typedef uint32_t u32;
 typedef int64_t s64;
 struct notifier_block { int count; };
 struct iommu_domain { int id; };
+struct device { const char *of_node; };
+struct arm_smmu_device { struct device *dev; };
+struct arm_smmu_domain { struct iommu_domain domain; struct arm_smmu_device *smmu; };
+#define of_device_is_compatible(node, name) (!strcmp(node, name))
+#define READ_ONCE(a) (a)
 struct arm_smmu_context_fault_info { unsigned long iova; u32 fsynr, cbfrsynra; };
 struct uke_camera_master { u32 sid[1], mask; };
 static const struct uke_camera_master uke_camera_masters[] = { { { 0x800 }, 0x20 } };
@@ -96,12 +102,12 @@ static void exercise(unsigned sid, unsigned size, int offset)
 {
 	const struct vfe_hw_ops ops = { stop, update };
 	const struct resource res = { &ops, 4, 3 };
-	struct iommu_domain local = {}, other = {};
+	struct arm_smmu_domain local = {}, other = {};
 	struct camss_buffer buf = { { 0x200000 } };
 	struct arm_smmu_context_fault_info f = { buf.addr[0] + size + offset, 0, sid };
 	struct vfe_line *line = &cam.vfe[1].line[3];
 
-	cam = (struct camss){ .res = &res, .dma_domain = &local };
+	cam = (struct camss){ .res = &res, .dma_domain = &local.domain };
 	for (unsigned i = 0; i < 3; i++)
 		cam.vfe[i].res = &res;
 	reports = 0;
@@ -114,15 +120,15 @@ static void exercise(unsigned sid, unsigned size, int offset)
 		line->output[i].wm_num = i != 4;
 		line->output[i].video_out.vb2_q.running = i != 1;
 	}
-	qcom_uke_smmu_notify_fault(&local, &f);
+	qcom_uke_smmu_notify_fault(&local.domain, &f);
 	f.fsynr = 0xd0013;
-	qcom_uke_smmu_notify_fault(&other, &f);
+	qcom_uke_smmu_notify_fault(&other.domain, &f);
 	f.cbfrsynra = 0x1860;
-	qcom_uke_smmu_notify_fault(&local, &f);
+	qcom_uke_smmu_notify_fault(&local.domain, &f);
 	assert(!line->dma_fault && !reports && !cam.vfe[1].updates);
 	f.cbfrsynra = sid;
 	for (unsigned i = 0; i < 300; i++)
-		qcom_uke_smmu_notify_fault(&local, &f);
+		qcom_uke_smmu_notify_fault(&local.domain, &f);
 	assert(reports == 1 && observed == offset && cam.vfe[1].updates == 1);
 	assert(line->dma_fault && line->output[0].buf[0] == &buf);
 	for (unsigned i = 0; i < 6; i++) {
@@ -216,6 +222,38 @@ static void check_plane_switch(void)
 	puts("IFE860: UBWC to NV12 resets compression, byte offset and both frame increments");
 }
 
+#ifdef UKE_EVA_SID
+static void exercise_eva_faults(void)
+{
+	struct device dev = { "qcom,sm7675-usb-smmu" };
+	struct arm_smmu_device smmu = { &dev };
+	struct arm_smmu_domain eva = { .smmu = &smmu };
+	struct arm_smmu_context_fault_info f = { .cbfrsynra = 0x1920 };
+	unsigned before = reports;
+
+	assert(!qcom_uke_eva_faulted());
+	qcom_uke_smmu_notify_fault(&eva.domain, &f);
+	assert(!qcom_uke_eva_faulted());
+	dev.of_node = "qcom,sm7675-boot-smmu";
+	for (unsigned write = 0; write < 2; write++) {
+		uke_eva_dma_faulted = false; /* Fresh fixture for each direction. */
+		f.fsynr = write ? ARM_SMMU_CB_FSYNR0_WNR : 0;
+		for (u32 sid = 0x1940; sid <= 0x1947; sid++) {
+			f.cbfrsynra = sid;
+			qcom_uke_smmu_notify_fault(&eva.domain, &f);
+		}
+		assert(!qcom_uke_eva_faulted());
+		f.cbfrsynra = 0x1920;
+		qcom_uke_smmu_notify_fault(&eva.domain, &f);
+		assert(qcom_uke_eva_faulted());
+		f.cbfrsynra = 0x1860;
+		qcom_uke_smmu_notify_fault(&eva.domain, &f);
+		assert(qcom_uke_eva_faulted() && reports == before);
+	}
+	puts("EVA SMMU: read and write latched, USB, Iris and camera isolated");
+}
+#endif
+
 int main(void)
 {
 	check_plane_switch();
@@ -228,4 +266,7 @@ int main(void)
 		exercise(0x820, 3162112, i);
 	}
 	puts("IFE write fault: both SIDs, bounds, unrelated domain, repeated IRQs and queue errors passed");
+#ifdef UKE_EVA_SID
+	exercise_eva_faults();
+#endif
 }
