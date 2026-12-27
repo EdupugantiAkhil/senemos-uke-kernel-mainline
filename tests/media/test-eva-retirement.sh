@@ -13,7 +13,7 @@ emit_unmap() {
 }
 
 fixture() {
-    local i start size fn
+    local i start size fn drain=${2:-0}
     local -a sizes=(0 4194304 3145728 11112448 211200 460800 460800 43520
                     460800 460800 43520 244 1024)
     local -a order
@@ -30,8 +30,31 @@ fixture() {
             "$prefix" "$((0x50000000+(i<<24)))" "${sizes[i]}"
         if ((i==1)); then
             echo "$prefix uke_eva_dma_publish [sm7675_eva]"
+            if ((drain)) && [[ $1 != init ]]; then
+                echo "$prefix uke_eva_vpu5_open_session"
+            fi
+        elif ((drain && i==2)); then
+            echo "$prefix eva_vpu5_session_exchange"
+            echo "$prefix eva_vpu5_session_exchange"
         fi
     done
+    if ((drain)); then
+        if [[ $1 == pair || $1 == video ]]; then
+            for fn in uke_eva_vpu5_start_dme eva_vpu5_session_exchange \
+                      uke_eva_vpu5_submit_dme uke_eva_vpu5_submit_dme uke_eva_vpu5_stop_dme \
+                      eva_vpu5_session_exchange eva_vpu5_session_exchange; do
+                echo "$prefix $fn"
+            done
+        fi
+        if [[ $1 != init ]]; then
+            echo "$prefix uke_eva_vpu5_close_session"
+            echo "$prefix eva_vpu5_session_exchange"
+            echo "$prefix eva_vpu5_session_exchange"
+            echo "$prefix eva_vpu5_idle_state"
+            echo "$prefix eva_vpu5_idle_state"
+        fi
+        echo "$prefix uke_eva_pas_suspend"
+    fi
     for fn in pas_stop power_shutdown vpu5_check_dma_idle vpu5_prepare_engine_stop \
               pas_retire dma_release; do
         echo "$prefix uke_eva_$fn [sm7675_eva]"
@@ -91,7 +114,22 @@ for mode in init session pair video; do
         sed "$change" "$mode.mock" >invalid.mock
         reject_capture "$mode" invalid.mock
     done
+    fixture "$mode" 1 >"$mode.drain"
+    gawk -v drain=1 -v mode="$mode" -f "$checker" "$mode.drain"
+    rc=0
+    gawk -v drain=1 -v mode="$mode" -f "$checker" "$mode.mock" >result 2>&1 || rc=$?
+    test "$rc" = 65
 done
+
+# Remove each required call in turn. A single ready sample is sufficient.
+sed '0,/eva_vpu5_idle_state/{/eva_vpu5_idle_state/d;}' pair.drain >single
+gawk -v drain=1 -v mode=pair -f "$checker" single
+while read -r row; do
+    sed "${row}d" single >missing
+    rc=0
+    gawk -v drain=1 -v mode=pair -f "$checker" missing >result 2>&1 || rc=$?
+    test "$rc" = 65
+done < <(awk '$5 ~ /^(uke_eva_vpu5_(open|start|submit|stop|close)|eva_vpu5_|uke_eva_pas_suspend)/ {print NR}' single)
 
 # The interrupt inherits the task ID. Exercise both edges and partial overlaps.
 for pos in 0x4afff000 0x4b000000 0xdafff000 0xffa00000 0xff80f000 \
