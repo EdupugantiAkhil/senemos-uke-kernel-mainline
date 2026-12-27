@@ -58,7 +58,7 @@ need_module() {
     install -m 600 "$path" "root/$name.ko"
     printf '"/%s.ko",\n' "$name" >> modules.inc
 }
-for name in cma_heap system_heap zram dm_bow dm_user xt_IDLETIMER xt_quota2 usb_f_accessory fuse; do
+for name in ath11k cma_heap system_heap zram dm_bow dm_user xt_IDLETIMER xt_quota2 usb_f_accessory fuse; do
     need_module "$name"
 done
 mkdir -p root/{dev,proc,sys} linux
