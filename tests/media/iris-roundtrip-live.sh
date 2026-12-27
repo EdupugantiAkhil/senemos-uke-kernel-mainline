@@ -8,27 +8,51 @@ ulimit -c 0
 ulimit -f 8192
 frames=120
 size=$((192*108*3/2))
-# A stream can keep its frame count while repeating or skipping a PTS.
-# The V4L2 boundary can round timestamps to microseconds. Compare each
-# timestamp to the first, avoiding accumulation of per-frame rounding.
+# Count buffers on the streaming thread. Console property notifications
+# can repeat a value or miss a change. Keep the source clock, media PTS
+# and measured arrival at the parser output separate.
 check_pts() {
+    [[ -s $1 && -s $2 && $(grep -c '^Got EOS from element ' "$2") == 1 ]] || return 1
     awk -v frames="$frames" '
-        /GstIdentity:coded: last-message = chain / {
-            if (end || !match($0,/pts: [0-9]+:[0-5][0-9]:[0-5][0-9][.][0-9]{9},/)) {
-                bad=1; exit
-            }
-            split(substr($0,RSTART+5,RLENGTH-6),t,/[:.]/)
-            ns=((t[1]*60+t[2])*60+t[3])*1000000000+t[4]
-            if (n==0) start=ns
-            error=(ns-start)*60-n*1000000000
-            if (error>60000 || error< -60000) {bad=1; exit}
-            n++
+        function ns(value, t) {
+            if (value !~ /^[0-9]+:[0-5][0-9]:[0-5][0-9][.][0-9]{9}$/) {bad=1; exit}
+            split(value,t,/[:.]/)
+            return ((t[1]*60+t[2])*60+t[3])*1000000000+t[4]
         }
-        /^Got EOS from element / {end++}
+        $4=="TRACE" && $5=="identity" && $7=="chain" && $6 ~ /:<(admitted|coded)>$/ {
+            src=($6 ~ /:<admitted>$/)
+            if ($9 != (src ? "(admitted:sink)" : "(coded:sink)") ||
+                $10 !~ /^\([1-9][0-9]*$/ || $11!="bytes," ||
+                !match($0,/pts: [0-9]+:[0-5][0-9]:[0-5][0-9][.][0-9]{9},/)) {bad=1; exit}
+            pts=ns(substr($0,RSTART+5,RLENGTH-6))
+            wall=ns($1)
+            i=++count[src]
+            if (i==1) {first[src]=pts; start[src]=wall}
+            # V4L2 rounds PTS to microseconds. Check cumulative error.
+            error=(pts-first[src])*60-(i-1)*1000000000
+            if (error>60000 || error< -60000 || (i>1 && wall<=last[src])) {bad=1; exit}
+            if (src) {
+                input[i]=wall
+            } else {
+                if (!(i in input) || wall<input[i]) {bad=1; exit}
+                if (wall-input[i]>peak) peak=wall-input[i]
+                if (i>1 && wall-last[src]>gap) gap=wall-last[src]
+            }
+            last[src]=wall
+        }
         END {
-            if (bad || end!=1 || n!=frames) exit 1
-            printf "coded_frames=%d pts_hz=60\n", n
+            if (bad || count[0]!=frames || count[1]!=frames) exit 1
+            span=last[0]-start[0]
+            printf "coded_frames=%d pts_hz=60 output_fps=%.3f max_gap_ms=%.3f max_path_ms=%.3f run_ms=%.3f\n",
+                frames,(frames-1)*1e9/span,gap/1e6,peak/1e6,(last[0]-start[1])/1e6
         }' "$1"
+}
+run_encoder() {
+    if (( ${#tally[@]} )); then
+        GST_DEBUG=identity:7 GST_DEBUG_NO_COLOR=1 GST_DEBUG_FILE="$work/chain" "$@"
+    else
+        "$@"
+    fi
 }
 check_frames() {
     [[ $(stat -c %s "$1") == $((frames*size)) && $(stat -c %s "$2") == $((frames*size)) ]] || return 1
@@ -98,8 +122,8 @@ if [[ ${1:-} == --compare && $# == 3 ]]; then
     check_frames "$2" "$3"
     exit
 fi
-if [[ ${1:-} == --check-pts && $# == 2 ]]; then
-    check_pts "$2"
+if [[ ${1:-} == --check-pts && $# == 3 ]]; then
+    check_pts "$2" "$3"
     exit
 fi
 [[ $# -ge 1 && $# -le 3 && $1 == "$(uname -r)" && $EUID != 0 ]] || exit 64
@@ -115,10 +139,10 @@ tally=()
 verbosity=-q
 case $mode in
     fhd60|uhd60)
-        pace=(identity sync=true !)
+        pace=(identity sync=true ! identity name=admitted silent=false !)
         options=(output-io-mode=dmabuf capture-io-mode=dmabuf)
         tally=(identity name=coded silent=false !)
-        verbosity=-v ;;
+        verbosity=--no-position ;;
 esac
 case $mode in
     fhd) geometry=width=1920,height=1080; rate=120 ;;
@@ -144,22 +168,22 @@ for codec in "${codecs[@]}"; do
         t. ! "${branch[@]}" ! "${sample[@]}" location="$work/ref" t. ! "${branch[@]}")
     output=("$dec" ! "video/x-raw,format=NV12,$geometry" ! "${sample[@]}" location="$work/out")
     if [[ $mode == fhd* ]]; then
-        timeout -k 3 30 gst-launch-1.0 "$verbosity" "${source[@]}" ! "${pace[@]}" \
+        run_encoder timeout -k 3 30 gst-launch-1.0 "$verbosity" "${source[@]}" ! "${pace[@]}" \
             "$enc" "${options[@]}" ! "${codec}parse" ! "${tally[@]}" "${output[@]}" >"$work/log"
     else
         # A 3840x2160 pair at 60 fps exceeds the shared SM7675 macroblock budget.
         # Finish encoding and release the session before opening the decoder.
         (( $(awk '/MemAvailable:/ {print $2}' /proc/meminfo)>2097152 ))
         (( $(df -B1 --output=avail "$work" | tail -1)>268435456 ))
-        timeout -k 3 40 gst-launch-1.0 "$verbosity" "${source[@]}" ! "${pace[@]}" "$enc" "${options[@]}" \
+        run_encoder timeout -k 3 40 gst-launch-1.0 "$verbosity" "${source[@]}" ! "${pace[@]}" "$enc" "${options[@]}" \
             extra-controls='controls,video_bitrate=(int)18000000,video_peak_bitrate=(int)28000000,video_b_frames=(int)0' \
             ! "${codec}parse" ! "video/x-$codec,stream-format=byte-stream,alignment=au" \
             ! "${tally[@]}" filesink sync=false location="$work/stream" >"$work/log"
         [[ -s $work/stream && $(find_factory decoder dec "$codec") == "$dec" ]]
         timeout -k 3 40 gst-launch-1.0 -q filesrc location="$work/stream" ! "${codec}parse" ! "${output[@]}"
     fi
-    if [[ $verbosity == -v ]]; then
-        check_pts "$work/log"
+    if (( ${#tally[@]} )); then
+        check_pts "$work/chain" "$work/log"
         grep '^Execution ended after ' "$work/log"
     fi
     check_frames "$work/ref" "$work/out"
