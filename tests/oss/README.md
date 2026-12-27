@@ -137,6 +137,21 @@ Verify these symbols are traceable on the pinned build first. Function
 entry shows call order only. Check the write result and post-run status
 separately to establish that the calls succeeded.
 
+## EVA application input
+
+For a prepared tree with `linux/uke-eva.h`, run
+`bash tools/build/pc-eva-motion.sh "$tree"` on the PC. It checks the request
+and copy paths with a simulated device, then exercises the example client
+with a wrapped ioctl. Build `tests/media/eva-motion.cpp` with C++17 against
+the matching exported UAPI headers. The client takes width and height and
+reads exactly two linear NV12 frames from standard input, reference first.
+Use packed rows with no padding at 640×480, 1280×720, 1920×1080 or 3840×2160.
+
+The privileged `/dev/uke-eva` interface returns a single global motion
+matrix in the reported transform domain. Each request includes session
+startup and shutdown. Discard the entire output on error. Hardware accuracy,
+reopening, throughput and power require separate device tests.
+
 ## External module headers
 
 Run `bash tests/oss/test-active-devel.sh PARENT_SPEC` with the cumulative
