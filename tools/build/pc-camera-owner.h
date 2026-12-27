@@ -145,6 +145,10 @@ static void *ioremap_wc(u32 addr, u32 size)
 #define mutex_unlock(l) do { assert(*(l)); *(l) = false; } while (0)
 #define atomic_read(v) (*(v))
 
+#ifdef TEST_EVA_LOCAL
+static unsigned int sleeps, delay_ack, damage;
+static void __attribute__((unused)) usleep_range(unsigned long lo, unsigned long hi);
+#endif
 #include "uke-eva-ipc.h"
 #include "eva-owner.h"
 
@@ -275,9 +279,30 @@ static char video_byte;
 #undef eva_ipc_ack
 #define __force
 static u32 scratch[RAM / 4];
+
+static void usleep_range(unsigned long lo, unsigned long hi)
+{
+	u32 *peer = scratch + (FIRST + PART * 2) / 4;
+
+	assert(local_in_use && !maps && !remote.lock && !locks[0].acquired && !locks[1].acquired);
+	assert(!ipc_dev.dev.locked && !cam_dev.dev.locked && trial.owner_lock);
+	assert(sleeps < 7 && lo == (1000UL << sleeps) && hi == lo + lo / 4);
+	if (++sleeps != delay_ack)
+		return;
+	peer[7] = 2;
+	switch (damage) {
+	case 1: scratch[GLOBAL / 4] = 0; break;
+	case 2: scratch[FIRST / 4 + 7] = 1; break;
+	case 3: peer[7] = 0; break;
+	case 4: peer[7] = 3; break;
+	case 5: scratch[0] ^= 1; break;
+	case 6: peer[1]++; break;
+	}
+}
 static bool dirty;
 static int allocate_ipc(bool local)
 {
+	sleeps = 0;
 	assert(!local_in_use && !trial.dma.local_ipc);
 	if (local) {
 		memset(scratch, 0, RAM);
@@ -457,6 +482,29 @@ static void exercise_session_gate(void)
 	assert(sessions == 2 && pairs == 3 && !fixture_owner.published);
 	assert(!local_in_use && !memcmp(foreign, image, RAM));
 	puts("Local CVP: exclusive peers, no shared access, fresh ACK and DME gates passed");
+#ifdef TEST_EVA_DELAYED_ACK
+	for (delay_ack = 1; delay_ack <= 7; delay_ack++) {
+		run_command("run-local-init", 0);
+		assert(sleeps == delay_ack);
+	}
+	run_command("run-local-init", -ENOLINK);
+	assert(sleeps == 7);
+	delay_ack = 2;
+	for (damage = 1; damage <= 6; damage++) {
+		int expected = damage == 5 ? -EBADMSG : damage >= 4 ? -EPROTO : -ENOLINK;
+
+		run_command("run-local-session", expected);
+		assert(sleeps == 2 && sessions == 2 && pairs == 3);
+	}
+	damage = 0;
+	run_command("run-local-session", 0);
+	assert(sessions == 3 && sleeps == 2);
+	run_command("run-local-dme-pair", 0);
+	assert(pairs == 4 && sleeps == 2);
+	delay_ack = 0;
+	assert(!local_in_use && !memcmp(foreign, image, RAM));
+	puts("CVP delayed ACK, timeout, six invalid transitions and safe retirement passed");
+#endif
 #endif
 	memset(image, 0, RAM);
 	puts("SYS_INIT isolation and session, DME pair and video entry gates passed");
