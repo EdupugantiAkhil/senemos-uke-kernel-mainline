@@ -16,10 +16,13 @@ typedef uint64_t dma_addr_t;
 struct uke_eva_dma {
 	bool firmware_visible;
 	dma_addr_t arp_iova;
+	u8 *host;
 };
 struct uke_eva_vpu5 {
 	struct uke_eva_dma *queues;
-	bool irqs_armed, unmasked;
+	bool irqs_armed, unmasked, issued;
+	struct uke_eva_vpu5_expected_reply expected;
+	u8 message[UKE_EVA_MSG_MAX_BYTES];
 	int result, watchdog;
 	u32 session_cookie;
 	enum uke_eva_dme_state dme_state;
@@ -28,6 +31,9 @@ struct uke_eva_vpu5 {
 static struct uke_eva_dma dma;
 static struct uke_eva_vpu5 link;
 static u8 registers[1 << 20];
+static u8 host[UKE_EVA_HOST_BYTES];
+static u8 *header = host + UKE_EVA_TABLE_HEADER_BYTES + UKE_EVA_QUEUE_HEADER_BYTES;
+static bool stale_first, fatal_after, dropped;
 static u32 sent[12], fail, ack, cookie, reply_bytes, error;
 static int count, waits, samples;
 static bool locked, leased, fault, no_wfi, refuse_xo, not_ready, late_fault;
@@ -36,6 +42,13 @@ static u32 status;
 #define mutex_unlock(x) do { assert(locked && !leased); locked = false; } while (0)
 #define atomic_read(x) (*(x))
 #define dev_err(...) ((void)0)
+#define dev_err_ratelimited(...) ((void)0)
+#define __iomem
+#define dma_mb() ((void)0)
+#define dma_rmb() ((void)0)
+#define writel(v, a) do { (void)(a); assert(0); } while (0)
+#define eva_vpu5_fault(l, r) ((l)->result = (r))
+#define eva_vpu5_finish(l, r) ((l)->result = (r))
 #define uke_eva_dma_prepare_arp(q) 0
 #define qcom_uke_eva_faulted() fault
 #define reset_control_acquire(x) (assert(locked && !leased), refuse_xo ? -EBUSY : (leased = true, 0))
@@ -57,6 +70,26 @@ static __attribute__((unused)) u32 sample(u8 *addr)
 	return status;
 }
 
+#include "receive.inc"
+
+/* Simulate firmware publication across the end of the message ring. */
+static void publish(u32 type, u32 session, u32 code, u32 bytes)
+{
+	u8 *ring = host + UKE_EVA_TABLE_BYTES + UKE_EVA_QUEUE_BYTES;
+	u32 pos = uke_eva_hfi_get(header + UKE_EVA_WRITE_INDEX_OFFSET) * 4;
+	u8 reply[48] = { };
+
+	assert(bytes <= sizeof(reply) && bytes >= 16 && !(bytes % 4));
+	uke_eva_hfi_put(reply, bytes);
+	uke_eva_hfi_put(reply + 4, type);
+	uke_eva_hfi_put(reply + 8, session);
+	uke_eva_hfi_put(reply + 12, code);
+	for (u32 i = 0; i < bytes; i++)
+		ring[(pos + i) % UKE_EVA_QUEUE_BYTES] = reply[i];
+	uke_eva_hfi_put(header + UKE_EVA_WRITE_INDEX_OFFSET,
+			((pos + bytes) % UKE_EVA_QUEUE_BYTES) / 4);
+}
+
 static int eva_vpu5_issue(struct uke_eva_vpu5 *l, const u8 *packet, size_t bytes,
 			  const struct uke_eva_vpu5_expected_reply *expected)
 {
@@ -74,16 +107,28 @@ static int eva_vpu5_issue(struct uke_eva_vpu5 *l, const u8 *packet, size_t bytes
 		if (!not_ready)
 			status = BIT(8);
 	} else {
+		const struct uke_eva_hfi_session_operation *op;
+
 		assert(expected && expected->session == 42 && uke_eva_hfi_get(packet + 8) == 42);
+		op = &uke_eva_hfi_sessions[expected->step];
+		assert(op->command == cmd && op->command_bytes == bytes);
+		l->issued = true;
+		l->expected = *expected;
+		l->result = EVA_HFI_REPLY_PENDING;
 		if (cmd == 0x04011061) {
-			u8 reply[44] = { };
+			u32 tail = UKE_EVA_QUEUE_BYTES / 4 - 2;
+
 			assert(bytes == 12);
-			assert(reply_bytes <= sizeof(reply));
-			uke_eva_hfi_put(reply, reply_bytes);
-			uke_eva_hfi_put(reply + 4, ack);
-			uke_eva_hfi_put(reply + 8, cookie);
-			uke_eva_hfi_put(reply + 12, error);
-			l->result = uke_eva_hfi_session_result(reply, reply_bytes, expected->step, 42);
+			uke_eva_hfi_put(header + UKE_EVA_WRITE_INDEX_OFFSET, tail);
+			uke_eva_hfi_put(header + UKE_EVA_READ_INDEX_OFFSET, tail);
+			if (stale_first)
+				publish(ack, 99, 0, 44);
+			if (!dropped)
+				publish(ack, cookie, error, reply_bytes);
+			if (fatal_after)
+				publish(UKE_EVA_MSG_EVENT_NOTIFY, 42, UKE_EVA_EVENT_SYS_ERROR, 28);
+		} else {
+			publish(op->reply, 42, 0, op->minimum_reply_bytes);
 		}
 	}
 	return cmd == fail ? -EIO : 0;
@@ -93,7 +138,10 @@ static int eva_vpu5_wait(struct uke_eva_vpu5 *l)
 {
 	assert(!locked && !leased);
 	waits++;
-	return l->result;
+	eva_vpu5_drain_reply(l);
+	if (!l->result)
+		assert(uke_eva_hfi_get(header + UKE_EVA_RX_REQUEST_OFFSET) == 1);
+	return l->result == EVA_HFI_REPLY_PENDING ? -ETIMEDOUT : l->result;
 }
 
 #include "drain.inc"
@@ -107,7 +155,10 @@ static void reset_peer(void)
 	cookie = 42;
 	reply_bytes = 44;
 	status = BIT(30);
-	dma = (struct uke_eva_dma){ .firmware_visible = true, .arp_iova = 0x50000000 };
+	dropped = stale_first = fatal_after = false;
+	memset(header, 0, UKE_EVA_QUEUE_HEADER_BYTES);
+	uke_eva_hfi_put(header + 12, UKE_EVA_QUEUE_BYTES / 4);
+	dma = (struct uke_eva_dma){ .firmware_visible = true, .arp_iova = 0x50000000, .host = host };
 	link = (struct uke_eva_vpu5){ .queues = &dma, .irqs_armed = true,
 		.unmasked = true, .regs = registers };
 }
@@ -146,11 +197,20 @@ int main(void)
 	}
 	init();
 	ack = 0x04021059;
-	assert(finish_pair() == -ENOMSG && count == 4);
+	assert(finish_pair() == -ETIMEDOUT && count == 4);
 	assert(link.dme_state == UKE_EVA_DME_RUNNING);
 	init();
 	cookie++;
-	assert(finish_pair() == -ESTALE && count == 4);
+	assert(finish_pair() == -ETIMEDOUT && count == 4);
+	init();
+	dropped = true;
+	assert(finish_pair() == -ETIMEDOUT && count == 4);
+	init();
+	stale_first = true;
+	assert(!finish_pair() && count == 8 && waits == 6);
+	init();
+	fatal_after = true;
+	assert(finish_pair() == -EREMOTEIO && count == 4);
 	init();
 	reply_bytes -= 4;
 	assert(finish_pair() == -EPROTO && count == 4);
