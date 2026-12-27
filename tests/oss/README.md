@@ -128,6 +128,15 @@ for the eight functions and the redacted DMA and unmap formats. Do not
 enable `io_page_fault`. The reader verifies the order of reported events.
 Motion, delayed faults and power require separate checks.
 
+For a kernel with the flush handshake, add `-v drain=1` and include
+`uke_eva_vpu5_open_session`, `uke_eva_vpu5_start_dme`,
+`uke_eva_vpu5_submit_dme`, `uke_eva_vpu5_stop_dme`,
+`uke_eva_vpu5_close_session`, `eva_vpu5_session_exchange`,
+`eva_vpu5_idle_state` and `uke_eva_pas_suspend` in the same filter.
+Verify these symbols are traceable on the pinned build first. Function
+entry shows call order only. Check the write result and post-run status
+separately to establish that the calls succeeded.
+
 ## External module headers
 
 Run `bash tests/oss/test-active-devel.sh PARENT_SPEC` with the cumulative
