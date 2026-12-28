@@ -77,7 +77,9 @@ int main(void)
 	battmgr.service_up = true;
 	read_result = -EPIPE;
 	qcom_battmgr_uke_protection_event_worker(&battmgr.protection_event_work);
-	assert(samples == 2 && notifications == 1 && dispatches == 1);
+	/* Even a failed read invalidates the full cache. A quiet alert mask
+	 * must never suppress this independent transport notification. */
+	assert(samples == 2 && notifications == 2 && dispatches == 1);
 	puts("Event coalescing, transport loss, suspend, removal and failed read cases passed.");
 	return 0;
 }

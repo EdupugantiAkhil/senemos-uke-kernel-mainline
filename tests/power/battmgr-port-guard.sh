@@ -46,7 +46,14 @@ struct qcom_battmgr_property_request {
 };
 struct device_attribute { int unused; };
 struct device { void *parent, *data; };
+static unsigned int alert_events;
+static void sysfs_notify_dirent(void *node)
+{
+	assert(node == &alert_events);
+	alert_events++;
+}
 struct qcom_battmgr_uke_transaction {
+	void *alert_node;
 	int lock;
 	u64 instance_ns;
 	u32 generation, firmware_generation, source_generation;
@@ -162,6 +169,7 @@ int main(void)
 {
 	struct device dev = { 0 };
 	struct qcom_battmgr b, base = {
+		.transaction.alert_node = &alert_events,
 		.dev = &dev, .service_up = true, .variant = QCOM_BATTMGR_UKE,
 		.control.external_max = { 100000, 100000, 100000 },
 	};
@@ -171,6 +179,24 @@ int main(void)
 #define check(x) do { assert((x) && held == 0); tests++; } while (0)
 #define observe() uke_charge_protection_show(&dev, NULL, NULL)
 #define enable() qcom_battmgr_uke_moisture_enable(&b)
+	/* No event on unchanged samples. Every changed mask wakes the reader. */
+	for (unsigned int a = 0; a < 32; a++) {
+		for (unsigned int c = 0; c < 32; c++) {
+			b = base;
+			uke_set_alert_locked(&b, a & 1, a >> 1);
+			alert_events = 0;
+			uke_set_alert_locked(&b, c & 1, c >> 1);
+			check(uke_alert_mask_locked(&b) == c);
+			check(alert_events == (a != c));
+			uke_set_alert_locked(&b, c & 1, c >> 1);
+			check(alert_events == (a != c));
+		}
+	}
+	b = base;
+	b.transaction.alert_node = NULL;
+	alert_events = 0;
+	uke_set_alert_locked(&b, true, 15);
+	check(uke_alert_mask_locked(&b) == 31 && !alert_events);
 	b = base;
 	admin = false;
 	check(observe() == -EPERM);
@@ -267,7 +293,9 @@ int main(void)
 		qualified = false;
 		check(guard() == -EACCES && !suspended && pauses == count);
 		qualified = true;
+		alert_events = 0;
 		check(guard() == 0 && suspended && pauses == count + 1);
+		check(alert_events == 1);
 		check(b.protection.inhibit_verified && b.protection.inhibit_owned);
 		check(guard() == 0 && pauses == count + 1);
 		b.usb = base.usb;
@@ -280,6 +308,7 @@ int main(void)
 		clock_ns += 2 * NSEC_PER_SEC;
 		check(guard() == 0 && !suspended && resumes == count + 1);
 		check(!b.protection.faults && !b.protection.wet_latched);
+		check(alert_events == 2);
 	}
 	b = base;
 	suspended = true;
@@ -297,6 +326,19 @@ int main(void)
 	channels[2].val = 61000;
 	check(guard() == -EREMOTEIO && !b.protection.inhibit_verified);
 	check(guard() == -EUCLEAN && pauses == 7 && resumes == 6);
+	b = base;
+	channels[2].val = 31000;
+	alert_events = 0;
+	for (int n = 0; n < 43200; n++) {
+		clock_ns += 2 * NSEC_PER_SEC;
+		check(observe() == 1);
+	}
+	check(alert_events == 0);
+	b.usb.moisture_status = 1;
+	check(observe() == 1 && alert_events == 1);
+	check(observe() == 1 && alert_events == 1);
+	channels[2].val = 61000;
+	check(observe() == 1 && alert_events == 2);
 	printf("%u synthetic connector and moisture checks passed\n", tests);
 }
 C
