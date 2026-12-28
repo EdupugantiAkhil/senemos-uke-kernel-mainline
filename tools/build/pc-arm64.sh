@@ -166,6 +166,7 @@ if [[ $mode == --rpm-only ]]; then
     printf '%s\n' "$state"/latest/rpms/*.rpm
     exit 0
 fi
+bash "$here/pc-image-id.sh" inputs "$src" "$config" "$here" "$state/work/inputs.before"
 out=$state/work/obj
 result=$state/work/result
 # Kbuild tracks source and header dependencies in the same absolute O= path.
@@ -267,11 +268,15 @@ printf '%s\n' "$release" >"$result/kernel.release"
 (cd "$result"; sha256sum Image sm7675-xiaomi-uke.dtb System.map Module.symvers config kernel.release modules.tar.zst signing_key.x509 >SHA256SUMS)
 if [[ -n ${SENEMOS_INITRAMFS_COMMON:-} ]]; then (cd "$result"; sha256sum boot-initramfs.cpio.xz >> SHA256SUMS); fi
 printf 'UKE_BUILD_STAGE module_install_compress elapsed_s=%d\n' "$((SECONDS - started))"
+bash "$here/pc-image-id.sh" inputs "$src" "$config" "$here" "$state/work/inputs.after"
+cmp work/inputs.before work/inputs.after || die 'Build inputs changed during compilation'
+candidate=$(bash "$here/pc-image-id.sh" record "$result" "$release" "$state/work/inputs.before")
 if [[ $mode != --image-only ]]; then
     package_kernel "$result"
     mv -T work/rpms work/result/rpms
 fi
 publish work/result latest
+printf 'UKE_BUILD_IDENTITY %s %s\n' "$release" "$candidate"
 if [[ $reuse != off ]]; then
     # Do not retain the private module signing key across builds.
     rm -f -- "$out/certs/signing_key.pem"
