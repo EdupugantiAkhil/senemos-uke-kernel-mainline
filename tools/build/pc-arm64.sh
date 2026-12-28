@@ -93,7 +93,7 @@ for record in "$counter" latest/rpms/REVISION; do
         [[ -f latest/kernel.release && ! -L latest/kernel.release && -O latest/kernel.release ]] ||
             die "Missing or unsafe development ABI"
         previous_abi=$(<latest/kernel.release)
-        [[ $previous_abi =~ ^7[.]4[.]0-uke-local$ ]] || die "Unexpected development ABI"
+        [[ $previous_abi =~ ^7[.](3[.][89]|4[.]0)-uke-local$ ]] || die "Unexpected development ABI"
         [[ $previous_abi == "$version-uke-local" ]] || continue
     fi
     if [[ -e $record || -L $record ]]; then
@@ -213,7 +213,7 @@ done
 "${build[@]}" rustavailable
 release=$("${build[@]}" kernelrelease)
 [[ $release == "$version$LOCALVERSION" ]] || die "Unexpected ABI $release"
-if [[ $release == 7.4.*-senemos-development ]]; then
+if [[ $version == 7.4.* ]]; then
     bash "$here/check-uke74.sh" "$src" "$out/.config"
 fi
 printf 'Building %s with %s jobs from %s\n' "$release" "$jobs" "$src"
@@ -234,7 +234,7 @@ llvm-readelf -h "$out/vmlinux" | grep -E 'Machine:.*AArch64'
 mods=$state/work/modules/lib/modules/$release
 find "$mods" -maxdepth 1 -type l \( -name build -o -name source \) -delete
 [[ -n $(find "$mods/kernel" -name '*.ko*' -print -quit) ]] || die 'No modules built'
-if [[ $release == 7.4.*-senemos-development ]]; then
+if [[ $version == 7.4.* ]]; then
     bash "$here/check-uke74.sh" "$src" "$out/.config" "$state/work/modules/lib/modules/$release"
 fi
 tar -C "$state/work/modules" -cf - lib | zstd -T"$jobs" -3 -q >"$result/modules.tar.zst"

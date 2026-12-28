@@ -15,6 +15,15 @@ echo fixture >linux/scripts/Makefile.build
 echo fixture >linux/arch/arm64/boot/dts/qcom/sm7675-xiaomi-uke.dts
 echo true >linux/scripts/config
 printf 'CONFIG_%s=y\n' ARM64 ARCH_QCOM MODULES MODULE_SIG_FORCE MODULE_SIG_ALL RUST >seed
+# The tiny builder uses the same manifest as the production guard.
+grep '^CONFIG_' "$here/check-uke74.sh" >>seed
+grep '^kernel/' "$here/check-uke74.sh" >expected-modules
+export MOCK_MODULES="$scratch/expected-modules"
+mkdir -p linux/{include/{uapi/linux,sound},drivers/media/platform/qcom,sound/soc/qcom/qdsp6}
+echo UKE_EVA_ESTIMATE_MOTION >linux/include/uapi/linux/uke-eva.h
+echo UKE_EVA_ESTIMATE_MOTION >linux/drivers/media/platform/qcom/sm7675-eva-platform.c
+echo speaker_restart >linux/sound/soc/qcom/qdsp6/uke-fs19xx-unit-cal.h
+echo fixture >linux/include/sound/uke-fs19xx-guard.h
 ln -s linux linux-7.4.0-uke
 ln -s seed local-seed.config
 unset SENEMOS_SOURCE SENEMOS_CONFIG
@@ -53,6 +62,10 @@ if [[ -n ${dest:-} ]]; then
         tar --zstd -xf "$RPM_FIXTURE/modules.tar.zst" -C "$dest"
         exit
     fi
+    while read -r file; do
+        mkdir -p "$dir/../${file%/*}"
+        echo fixture >"$dir/../$file"
+    done <"$MOCK_MODULES"
     touch "$dir/test.ko"
 fi
 MAKE
