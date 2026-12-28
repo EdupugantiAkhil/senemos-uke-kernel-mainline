@@ -25,5 +25,5 @@ trusted build inputs with the hashes in `uke-740/recovery/SHA256SUMS`
 for a complete package build. Never replace missing inputs with zeroes.
 The normal kernel package does not authorize writing a Recovery partition.
 
-See [driver checks](../../../../../kernel/patches/uke-check-740/)
-and [boot record validation](../../../../../kernel/patches/uke-xbc-740/).
+See [driver checks](../../../../../kernel/patches/validation/linux-7.4/)
+and [boot record validation](../../../../../kernel/patches/boot/android-bootconfig-7.4.0/).

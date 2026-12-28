@@ -2,6 +2,7 @@
 set -Eeuxo pipefail
 export LC_ALL=C
 trap 'printf "Issue62 module build failed at line %s: %s\n" "$LINENO" "$BASH_COMMAND" >&2' ERR
+here=$(dirname "$(realpath -e "$0")")
 tree=$(realpath -e "$1")
 out=$(realpath -m "$2")
 config=$(realpath -e "$3")
@@ -36,7 +37,7 @@ bash "$(dirname "$recheck")/test-last-put.sh" drivers/gpu/drm/msm/msm_gem.c "$ou
 # Kbuild's single-module modpost reads the pinned Module.symvers.
 awk -F '\t' '$3!="drivers/gpu/drm/msm/msm"' "$symvers" > "$out/issue62-kernel-symbols.symvers"
 cp scripts/Makefile.modpost "$out/issue62-Makefile.modpost.original"
-bash "$(dirname "$recheck")/issue62-modpost-input.sh" scripts/Makefile.modpost
+bash "$here/prepare-modpost.sh" scripts/Makefile.modpost
 make --no-print-directory O="$out" LOCALVERSION=-47 -j"$jobs" UKE_ISSUE62_SYMVERS="$out/issue62-kernel-symbols.symvers" drivers/gpu/drm/msm/msm.ko
 cp "$out/issue62-Makefile.modpost.original" scripts/Makefile.modpost
 diff -u <(awk -F '\t' '$3=="drivers/gpu/drm/msm/msm"' "$symvers" | sort) <(sort "$out/modules-only.symvers")

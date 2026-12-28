@@ -3,7 +3,7 @@
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 config=${1:?Pass the final 7.4 configuration}
-fragment="$here/../../configs/features/uke-appnodes.config"
+fragment="$here/../../../configs/features/uke-appnodes.config"
 awk '
 FNR==NR && /^CONFIG_/ { split($0, a, "="); want[a[1]]=$0; next }
 FNR!=NR {

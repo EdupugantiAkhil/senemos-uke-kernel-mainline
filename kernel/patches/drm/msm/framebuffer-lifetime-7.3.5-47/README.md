@@ -4,7 +4,7 @@ Issue #62 requests an exact-ABI replacement MSM module for the released
 Senemos AArch64 7.3.5-47 kernel. Use the signed release SRPM, its full source
 preparation, and the config and Module.symvers from the matching signed core
 RPM. Apply the reported framebuffer patch and the shared GEM last-put
-ownership recheck in issue62-runtime. Build the in-tree MSM target. The
+ownership recheck in [scanout-vma-retention](../scanout-vma-retention/). Build the in-tree MSM target. The
 build-only modpost helper supplies the released kernel symbol table without
 requiring a new vmlinux; it excludes only MSM's own exports, which are
 compared with the original after linking. Restore the original Kbuild file.

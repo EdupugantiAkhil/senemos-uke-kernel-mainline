@@ -12,9 +12,11 @@ trap 'rm -rf -- "$tmp"' EXIT
 bash "$here/check-lifecycle.sh" "$kernel"
 cumulative=0
 synx=0
-for name in io gem; do
-    layer="$here/../uke-$name-740"
-    if [[ $name == io ]] &&
+patches="$here/../.."
+io_layer="$patches/platform/camss-fastrpc-7.4.0"
+gem_layer="$patches/drm/msm/gem-dma-buf-7.4.0"
+for layer in "$io_layer" "$gem_layer"; do
+    if [[ $layer == "$io_layer" ]] &&
        grep -q "^#define FASTRPC_IOCTL_INVOKE_COMPLETE" "$kernel/include/uapi/misc/fastrpc.h"; then
         manifest=cumulative-io.sha256
         if grep -q "^#define FASTRPC_IOCTL_INVOKE_ASYNC" "$kernel/include/uapi/misc/fastrpc.h"; then
@@ -44,7 +46,7 @@ done
 cd "$tmp"
 tar -xJf "$assets/uke-fastrpc-controllers-738.tar.xz" uke-fastrpc-ready-738
 (cd uke-fastrpc-ready-738
- git apply --whitespace=error "$here/fixture.patch"
+ git apply --whitespace=error "$here/fastrpc-fixture.patch"
  if ((cumulative)); then git apply --whitespace=error "$here/cumulative-rpc.patch"; fi
  if ((synx)); then git apply --whitespace=error "$here/synx-rpc.patch"; fi
  bash test-ready.sh "$kernel")

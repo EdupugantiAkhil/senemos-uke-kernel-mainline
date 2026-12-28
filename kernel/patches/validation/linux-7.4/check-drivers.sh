@@ -16,7 +16,7 @@ while read -r digest archive; do
     mkdir "$dir"
     tar --no-same-owner -xJf "$inputs/$archive" -C "$dir"
 done < "$here/driver-inputs.sha256"
-(cd suite; git apply --whitespace=error "$here/driver-tests.patch")
+(cd suite; git apply --whitespace=error "$here/driver-test-fixtures.patch")
 export CC=gcc LC_ALL=C
 iris=$root/drivers/media/platform/qcom/iris
 out=$PWD/suite-out

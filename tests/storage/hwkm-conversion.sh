@@ -21,7 +21,7 @@ awk '/^MemAvailable:/ {ok=$2>=4*1024*1024} END {exit !ok}' /proc/meminfo
 cross=(clang++ --target=aarch64-redhat-linux --sysroot="$ar" -fuse-ld=lld
     --gcc-install-dir="$ar/usr/lib/gcc/aarch64-redhat-linux/16" -L"$ar/usr/lib64"
     -Wl,-rpath-link,"$ar/usr/lib64" -O1 -std=c++20 -Wall -Wextra -Werror
-    -I"$K/kernel/patches/uke-hwkm-luks-738")
+    -I"$K/kernel/patches/dm/hwkm-luks-7.3.8")
 work=$(mktemp -d /tmp/uke-migrate.XXXXXXXX)
 cd "$work"
 cleanup() {

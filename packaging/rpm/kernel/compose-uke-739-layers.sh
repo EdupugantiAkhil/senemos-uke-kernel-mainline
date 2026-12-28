@@ -23,7 +23,12 @@ verify() {
 }
 verify
 # Leave all previous files and modes intact except the declared layers.
-for pair in algorithms:uke-ssc-fp-audio-739 usb:uke-audioreach-usb-739 eva:uke-eva-session-739; do
+layers=(
+    algorithms:platform/ssc-dcvs-audio-7.3.9
+    usb:sound/qdsp6/audioreach-usb-7.3.9
+    eva:media/eva/session-7.3.9
+)
+for pair in "${layers[@]}"; do
     name=${pair%:*}
     source=$patches/${pair#*:}
     (cd "$source" && sha256sum --strict --quiet -c SHA256SUMS)

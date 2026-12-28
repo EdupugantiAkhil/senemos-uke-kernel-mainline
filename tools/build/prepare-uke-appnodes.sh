@@ -13,6 +13,6 @@ bash "$tree/scripts/kconfig/merge_config.sh" -m -O "$work" "$seed" \
     "$repo/kernel/configs/features/uke-appnodes.config" \
     "$repo/kernel/configs/features/uke-general.config"
 make -s -C "$tree" O="$(realpath -e "$work")" ARCH=arm64 LLVM=1 LLVM_IAS=1 olddefconfig
-bash "$repo/kernel/patches/uke-check-740/check-appnodes.sh" "$work/.config"
-bash "$repo/kernel/patches/uke-check-740/check-general.sh" "$work/.config"
+bash "$repo/kernel/patches/validation/linux-7.4/check-appnodes.sh" "$work/.config"
+bash "$repo/kernel/patches/validation/linux-7.4/check-general.sh" "$work/.config"
 ln -T -- "$work/.config" "$3"

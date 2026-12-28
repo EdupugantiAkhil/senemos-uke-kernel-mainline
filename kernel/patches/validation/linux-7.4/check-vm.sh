@@ -53,7 +53,7 @@ for item in qcom_stats llcc-qcom qcom-sm7675-llcc-pmu ufs-qcom phy-qcom-qmp-ufs 
 extra=()
 if ((general)); then
     bash "$here/check-general.sh" "$image_dir/config"
-    bash "$here/../../../tools/build/verify-image-config.sh" "$image_dir/Image" "$image_dir/config"
+    bash "$here/../../../../tools/build/verify-image-config.sh" "$image_dir/Image" "$image_dir/config"
     for item in nls_utf8 cifs isofs udf wacom sch_cake ipvlan vxlan usb_f_midi2 ath11k; do
         need_module "$item"
     done

@@ -11,7 +11,7 @@ sources=$(realpath -e "$2")
 tmp=$(mktemp -d)
 trap 'rm -rf -- "$tmp"' EXIT
 mkdir -p "$tmp/$name"/{driver,boot}
-cp "$repo/kernel/patches/$name"/{uke-hwkm-luks.c,uke-luks.h,with-hwkm-luks.sh} "$tmp/$name/driver/"
+cp "$repo/kernel/patches/dm/hwkm-luks-7.3.8"/{uke-hwkm-luks.c,uke-luks.h,with-hwkm-luks.sh} "$tmp/$name/driver/"
 cp "$repo/boot/initramfs/hwkm-luks"/{hwkm-luks.cpp,provider.cpp,offline.h,install.sh,uke-hwkm-root,uke-hwkm-generator,root-policy,root-setup,root-shutdown,root-convert} "$tmp/$name/boot/"
 (cd "$tmp/$name"; sha256sum boot/* driver/* > SHA256SUMS)
 tar --sort=name --owner=0 --group=0 --numeric-owner --mtime=@0 --mode='u+rwX,go+rX,go-w' \

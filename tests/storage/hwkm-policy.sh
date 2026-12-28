@@ -3,7 +3,7 @@
 set -euo pipefail
 here=$(dirname "$(realpath -e "$0")")
 src=$(realpath "$here/../../boot/initramfs/hwkm-luks")
-driver=$(realpath "$here/../../kernel/patches/uke-hwkm-luks-738")
+driver=$(realpath "$here/../../kernel/patches/dm/hwkm-luks-7.3.8")
 work=$(mktemp -d)
 trap 'find "$work" -depth -delete' EXIT
 cd "$work"

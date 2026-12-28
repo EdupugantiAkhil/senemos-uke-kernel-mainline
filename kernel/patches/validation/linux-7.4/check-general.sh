@@ -28,7 +28,7 @@ END {
         bad=1
     }
     exit bad || length(wanted)==0
-}' "$here/../../configs/features/uke-general.config" "$1"
+}' "$here/../../../configs/features/uke-general.config" "$1"
 for opt in MODULE_SIG_FORCE SECURITY_SELINUX SECURITY_PATH SECURITY_NETWORK SECURITY_LOCKDOWN_LSM \
            SECURITY_YAMA SECURITYFS INET_MPTCP_DIAG CFG80211_DEFAULT_PS; do
     grep -Fxq "CONFIG_$opt=y" "$1" || { echo "Missing $opt" >&2; exit 1; }
