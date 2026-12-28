@@ -115,12 +115,19 @@ rm -r -- "$state/latest/rpms"
 echo 44 >"$counter"
 run
 echo stale >"$state/latest/old"
+first_id=$(sha256sum <"$state/latest/BUILD-IDENTITY" | cut -d" " -f1)
+check_image() { bash "$here/pc-image-id.sh" verify "$state/latest" "$1" "$2"; }
+check_image 7.4.0-uke-local "$first_id"
 if FAIL=1 run; then exit 1; fi
 [[ ! -e $state/work && -e $state/latest/old ]]
 grep -Fxq first "$state/latest/Image"
 BUILD=second run
 [[ ! -e $state/work && ! -e $state/latest/old ]]
 grep -Fxq second "$state/latest/Image"
+second_id=$(sha256sum <"$state/latest/BUILD-IDENTITY" | cut -d" " -f1)
+check_image 7.4.0-uke-local "$second_id"
+if check_image 7.4.0-uke-local "$first_id"; then exit 1; fi
+if check_image 7.4.0-43-senemos-development "$second_id" >/dev/null 2>&1; then exit 1; fi
 grep -Fxq preserve outside/sentinel
 (cd "$state/latest"; sha256sum --strict --quiet -c SHA256SUMS)
 echo 'Local build storage tests passed'
