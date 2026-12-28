@@ -1,11 +1,15 @@
 # Uke kernel inventory and measurements
 
-Run the host checks from the checkout root.
+Run the host checks from the checkout root. With the matching Linux worktree
+in `../linux`, `make validate` also checks WCN6750 group reception. Use
+`make validate-group-rx KERNEL_SRC=/path/to/linux` for a separate tree.
+The test exercises the copied header and receive flags across consecutive
+unicast, group and failed frames.
 
 ```bash
 bash tests/oss/test-readiness.sh
 bash tests/oss/test-twt.sh
-bash tests/oss/test-group-rx.sh
+make validate-group-rx
 bash tests/power/test-residency.sh
 bash tests/storage/test-ufs-queue.sh
 bash tests/storage/test-ufs-window.sh
