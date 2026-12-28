@@ -7,6 +7,7 @@ umask 077
 export LC_ALL=C
 [[ $# == 2 && $2 =~ ^7[.]4[.]0-[1-9][0-9]*-(unstable|senemos-development)$ && $EUID != 0 ]]
 bash "$(dirname "$(realpath -e "$0")")/pc-prerequisites.sh" --verify-production
+here=$(dirname "$(realpath -e "$0")")
 review=$(realpath -e "$1")
 release=$2
 [[ $(<"$review/kernel.release") == "$release" ]]
@@ -74,6 +75,7 @@ while kill -0 "$guest" 2>/dev/null && ! grep -Fq "fedora login:" normal.log;do
 done
 cleanup
 guest=
+bash "$here/pc-guest-verdict.sh" normal.log "$release" | grep -Fx fedora-login
 for text in "Linux version $release " 'handing PID 1 to Linux (linux)' 'Switch Root' 'fedora login:' \
     "Loaded X.509 cert 'Uke test module signing 2026: 114a13a63f4c61b7b68cc532a3ade030af01d926'" \
     "Loaded X.509 cert 'Uke Livepatch Module Signing 2026: f1c0d470c28cfae73c02b917fea1888386cf9969'" \
