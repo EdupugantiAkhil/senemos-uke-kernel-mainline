@@ -13,7 +13,7 @@ static const char *path = "/soc/ufshc@1d84000";
 
 static void fixture(void)
 {
-	int soc, gic, its, ufs;
+	int soc, gic, its, ufs, smmu;
 	fdt32_t reg[] = {cpu_to_fdt32(0x17140000), cpu_to_fdt32(0x20000)};
 	fdt32_t spi[] = {0, cpu_to_fdt32(0x109), cpu_to_fdt32(4)};
 	fdt32_t iommu[] = {cpu_to_fdt32(2), cpu_to_fdt32(0x60), 0};
@@ -28,11 +28,63 @@ static void fixture(void)
 	assert(!fdt_setprop(blob, its, "reg", reg, sizeof(reg)));
 	assert(!fdt_setprop_u32(blob, its, "#msi-cells", 1));
 	assert(!fdt_setprop_empty(blob, its, "msi-controller"));
-	assert(!fdt_setprop_u32(blob, fdt_add_subnode(blob, soc, "iommu"), "phandle", 2));
+	smmu = fdt_add_subnode(blob, soc, "apps-smmu@15000000");
+	assert(!fdt_setprop_u32(blob, smmu, "phandle", 2));
+	assert(!fdt_setprop_u32(blob, smmu, "#iommu-cells", 2));
 	ufs = fdt_add_subnode(blob, soc, "ufshc@1d84000");
 	assert(!fdt_setprop(blob, ufs, "msi-parent", parent, sizeof(parent)));
 	assert(!fdt_setprop(blob, ufs, "iommus", iommu, sizeof(iommu)));
 	assert(!fdt_setprop(blob, ufs, "interrupts", spi, sizeof(spi)));
+}
+
+static void exercise_providers(void)
+{
+	static const struct {
+		const char *name;
+		unsigned int sid;
+	} clients[] = {
+		{ "ssusb@a600000", 0x40 }, { "qcom,gpi-dma@a00000", 0xb6 },
+		{ "qcom,qupv3_0_geni_se@ac0000", 0xa3 },
+		{ "qcom,qupv3_1_geni_se@8c0000", 0x423 },
+		{ "qcom,gpi-dma@800000", 0x436 }, { "qcom,wcn6750", 0x1400 },
+	};
+	fdt32_t *spec;
+	int soc, other, smmu;
+
+	assert(!fdt_open_into(blob, work, sizeof(work)));
+	soc = fdt_path_offset(work, "/soc");
+	for (size_t i = 0; i < sizeof(clients) / sizeof(clients[0]); i++) {
+		int node = fdt_add_subnode(work, soc, clients[i].name);
+		fdt32_t cells[] = { cpu_to_fdt32(2), cpu_to_fdt32(clients[i].sid),
+				    cpu_to_fdt32(clients[i].sid == 0x1400) };
+
+		assert(!fdt_setprop(work, node, "iommus", cells, sizeof(cells)));
+	}
+	other = fdt_add_subnode(work, soc, "other-iommu");
+	assert(!fdt_setprop_u32(work, other, "phandle", 3));
+	assert(!fdt_setprop_u32(work, other, "#iommu-cells", 2));
+	assert(!uke_scope_smmu_clients(work));
+	assert(uke_ufs_has_esi(work));
+
+	/* The later graph check must reject the wrong provider independently. */
+	spec = fdt_getprop_w(work, fdt_path_offset(work, path), "iommus", NULL);
+	assert(spec && fdt_node_offset_by_phandle(work, 3) == other);
+	spec[0] = cpu_to_fdt32(3);
+	assert(uke_scope_smmu_clients(work) == -FDT_ERR_BADVALUE);
+	assert(!uke_ufs_has_esi(work));
+	spec[0] = cpu_to_fdt32(2);
+	assert(uke_ufs_has_esi(work));
+
+	smmu = fdt_node_offset_by_phandle(work, 2);
+	assert(!fdt_setprop_u32(work, smmu, "#iommu-cells", 1));
+	assert(!uke_ufs_has_esi(work));
+	assert(!fdt_setprop_u32(work, smmu, "#iommu-cells", 2));
+	assert(!fdt_setprop_string(work, smmu, "status", "disabled"));
+	assert(!uke_ufs_has_esi(work));
+	assert(!fdt_setprop_string(work, smmu, "status", "okay"));
+	assert(uke_ufs_has_esi(work));
+	assert(!fdt_check_full(work, sizeof(work)));
+	puts("PASS independent UFS and SMMU checks, provider identity, cells and status");
 }
 
 static void exercise_tree(void)
@@ -93,6 +145,7 @@ int main(int argc, char **argv)
 
 	fixture();
 	exercise_tree();
+	exercise_providers();
 	if (argc == 2) {
 		FILE *file = fopen(argv[1], "rb");
 		assert(file);
