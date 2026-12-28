@@ -52,6 +52,59 @@ static const u8 zero[8];
 
 static unsigned int cases;
 
+/* Supply the inputs just after hardware decryption status was checked. */
+enum { DP_RX_MPDU_ERR_FCS = 1, DP_RX_MPDU_ERR_TKIP_MIC = 2 };
+struct ieee80211_rx_status { u32 flag; };
+
+static void receive(struct ath11k_base *ab, struct hal_rx_desc *rx_desc,
+		    struct ieee80211_rx_status *rx_status, bool fill_crypto_hdr,
+		    bool first, bool is_decrypted, u32 err_bitmap)
+{
+	struct { struct ath11k_base *ab; } radio = { ab }, *ar = &radio;
+	struct { bool is_first_msdu; } control = { first }, *rxcb = &control;
+	enum hal_encrypt_type enctype = HAL_ENCRYPT_TYPE_CCMP_128;
+
+#include "receive.inc"
+}
+
+static void check_sequence(struct hal_rx_desc d)
+{
+	struct ath11k_hw_ops ops = {
+		.rx_desc_get_crypto_info = ath11k_hw_qcn9074_rx_desc_get_crypto_info,
+	};
+	struct ath11k_base ab = { .hw_params.hw_ops = &ops };
+	const u32 common = RX_FLAG_NO_SIGNAL_VAL | RX_FLAG_DECRYPTED |
+			   RX_FLAG_MMIC_STRIPPED;
+	const u32 unicast = common | RX_FLAG_IV_STRIPPED | RX_FLAG_PN_VALIDATED;
+	const u32 group = common | RX_FLAG_MIC_STRIPPED | RX_FLAG_ICV_STRIPPED;
+	struct ieee80211_rx_status status = { RX_FLAG_NO_SIGNAL_VAL };
+	const u8 expected[] = { 0x11, 0x22, 0, 0x60, 0x33, 0x44, 0x55, 0x66 };
+	u8 *iv = d.header + 24;
+
+	d.u.qcn9074.mpdu_start.info12 = htole32(0x60);
+	d.header[0] = 0x08;
+	for (d.decap = 0; d.decap < RAW; d.decap++) {
+		receive(&ab, &d, &status, false, true, true, 0);
+		assert(status.flag == unicast && !memcmp(iv, zero, 8));
+		receive(&ab, &d, &status, true, true, true, 0);
+		assert(status.flag == group && !memcmp(iv, expected, 8));
+		memset(iv, 0, 8);
+		receive(&ab, &d, &status, false, true, true, 0);
+		assert(status.flag == unicast && !memcmp(iv, zero, 8));
+		receive(&ab, &d, &status, true, false, true, 0);
+		assert(status.flag == group && !memcmp(iv, zero, 8));
+		receive(&ab, &d, &status, true, true, false, DP_RX_MPDU_ERR_FCS);
+		assert(status.flag == (RX_FLAG_NO_SIGNAL_VAL | RX_FLAG_FAILED_FCS_CRC));
+		assert(!memcmp(iv, zero, 8));
+		receive(&ab, &d, &status, true, true, false, DP_RX_MPDU_ERR_TKIP_MIC);
+		assert(status.flag == (RX_FLAG_NO_SIGNAL_VAL | RX_FLAG_MMIC_ERROR));
+		assert(!memcmp(iv, zero, 8));
+		receive(&ab, &d, &status, true, true, false, 0);
+		assert(status.flag == RX_FLAG_NO_SIGNAL_VAL && !memcmp(iv, zero, 8));
+		cases += 7;
+	}
+}
+
 static void check(struct hal_rx_desc d, enum hal_encrypt_type cipher,
 		  const u8 *expected, bool supported)
 {
@@ -81,6 +134,7 @@ int main(void)
 	s->info10 = htole16(BIT(13));
 	s->info11 = htole32(BIT(0) | BIT(9));
 	d.header[1] = 0x40;
+	check_sequence(d);
 	for (int qos = 0; qos < 2; qos++) {
 		d.header[0] = qos ? 0x88 : 0x08;
 		for (int key = 0; key < 4; key++) {

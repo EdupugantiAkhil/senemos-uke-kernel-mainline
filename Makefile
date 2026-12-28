@@ -13,7 +13,7 @@ host_tools := build/host/normal-kernel-release build/host/inspect-embedded-initr
 	build/host/configure-kernel-feature build/host/pack-coresight \
 	build/host/prepare-android-first-stage build/host/package-unified
 
-.PHONY: host-tools validate verify-sources srpm googlebookos-prepare googlebookos-config googlebookos-build
+.PHONY: host-tools validate validate-group-rx verify-sources srpm googlebookos-prepare googlebookos-config googlebookos-build
 host-tools: $(host_tools)
 
 build/host/normal-kernel-release: tools/release/normal-kernel-release.rs
@@ -49,6 +49,14 @@ validate: host-tools
 	bash tests/contracts/check-source-layout.sh
 	bash tests/contracts/android-mainline-review.sh
 	bash tests/contracts/image-config.sh
+
+# Use an explicit kernel tree or the adjacent Uke checkout when present.
+ifneq ($(or $(KERNEL_SRC),$(wildcard ../linux/arch/arm64/boot/dts/qcom/sm7675-xiaomi-uke.dts)),)
+validate: validate-group-rx
+endif
+
+validate-group-rx:
+	bash tests/oss/test-group-rx.sh "$(or $(KERNEL_SRC),../linux)"
 
 verify-sources: host-tools
 	sh $(source_worker) --verify-sources
