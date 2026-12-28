@@ -15,12 +15,13 @@ awk '
     END { if (sections != 2 || selected) exit 1 }
 ' "$core" > "$work/comparison.inc"
 awk '
+    /^static void uke_observation_changed\(/ { selected=1; functions++ }
     /^#define (NOTIF_|BATTMGR_UKE_STATUS_PUBLISH_MS)/ { print; next }
-    /^static void qcom_battmgr_uke_report_battery_status\(/ { selected=1 }
+    /^static void qcom_battmgr_uke_report_battery_status\(/ { selected=1; functions++ }
     /^static (bool|void|int) qcom_battmgr_(uke_replacement_session|uke_battery_status_active|uke_battery_status_worker|uke_notify_battery_status|notification|pdr_notify|uke_stop|suspend|resume)\(/ { selected=1; functions++ }
     selected { print }
     selected && /^}/ { selected=0 }
-    END { if (functions != 9 || selected) exit 1 }
+    END { if (functions != 11 || selected) exit 1 }
 ' "$source_file" > "$work/implementation.inc"
 "${CC:-gcc}" -std=gnu11 -Wall -Wextra -Werror -Wno-unused-parameter \
     -fsanitize=undefined -fno-sanitize-recover=all -I"$work" \

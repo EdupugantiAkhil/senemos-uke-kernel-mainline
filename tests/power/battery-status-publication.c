@@ -22,7 +22,9 @@ struct power_supply {
     struct power_supply_refresh refresh;
 };
 struct pmic_glink_session { u64 endpoint, charger; };
+struct kernfs_node { unsigned notifications, puts; };
 struct qcom_battmgr_uke_transaction {
+    struct kernfs_node *observation_node;
     struct pmic_glink_session ready_session, request_session;
     int lock;
     bool suspended, removing, desynced, pending;
@@ -113,6 +115,19 @@ static void power_supply_changed(struct power_supply *battery)
     battery->last_status = battery->status;
 }
 
+/* The observer stays pinned under tx->lock. Only release it after unlock. */
+static void sysfs_notify_dirent(struct kernfs_node *node)
+{
+    assert(held && !node->puts);
+    node->notifications++;
+}
+
+static void sysfs_put(struct kernfs_node *node)
+{
+    assert(!held && !node->puts);
+    node->puts++;
+}
+
 static unsigned protection_events, pen_events, refreshes;
 static void uke_queue_pen_event(struct qcom_battmgr *b)
 {
@@ -167,6 +182,7 @@ static void notify(struct qcom_battmgr *battmgr, uint32_t value)
 static void test_lifecycle(void)
 {
     struct power_supply battery = {}, usb = {}, wireless = {};
+    struct kernfs_node observer = {};
     struct qcom_battmgr battmgr = {
         .variant = QCOM_BATTMGR_UKE,
         .service_up = true,
@@ -178,6 +194,7 @@ static void test_lifecycle(void)
     const u64 interval = msecs_to_jiffies(500);
     unsigned reports;
 
+    battmgr.transaction.observation_node = &observer;
     now_ticks = 1000;
     notify(&battmgr, NOTIF_BAT_STATUS);
     assert(battery.count == 1 && !battmgr.battery_status_work.queued);
@@ -227,7 +244,13 @@ static void test_lifecycle(void)
     run_due_work(&battmgr, now_ticks);
     assert(battery.count == 10 && battmgr.battery_status_work.queued);
     assert(battmgr.battery_status_work.due == now_ticks + interval);
+    /* Suspend, resume and two PDR transitions. */
+    assert(observer.notifications == 4 && !observer.puts);
     qcom_battmgr_uke_stop(&battmgr);
+    assert(!battmgr.transaction.observation_node);
+    assert(observer.notifications == 5 && observer.puts == 1);
+    qcom_battmgr_pdr_notify(&battmgr, SERVREG_SERVICE_STATE_UP);
+    assert(observer.notifications == 5 && observer.puts == 1);
     run_due_work(&battmgr, now_ticks + interval);
     assert(battery.count == 10 && !battmgr.battery_status_work.queued);
 
