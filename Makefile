@@ -56,6 +56,8 @@ validate: validate-group-rx
 endif
 
 validate-group-rx:
+	bash tests/usb/uke-runtime.sh "$(or $(KERNEL_SRC),../linux)"
+	bash tests/oss/uke-11d.sh "$(or $(KERNEL_SRC),../linux)"
 	bash tests/oss/test-group-rx.sh "$(or $(KERNEL_SRC),../linux)"
 
 verify-sources: host-tools

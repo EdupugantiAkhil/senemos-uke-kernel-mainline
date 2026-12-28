@@ -213,6 +213,9 @@ done
 "${build[@]}" rustavailable
 release=$("${build[@]}" kernelrelease)
 [[ $release == "$version$LOCALVERSION" ]] || die "Unexpected ABI $release"
+if [[ $release == 7.4.*-senemos-development ]]; then
+    bash "$here/check-uke74.sh" "$src" "$out/.config"
+fi
 printf 'Building %s with %s jobs from %s\n' "$release" "$jobs" "$src"
 started=$SECONDS
 printf 'UKE_BUILD_STAGE prepare elapsed_s=%d\n' "$started"
@@ -231,6 +234,9 @@ llvm-readelf -h "$out/vmlinux" | grep -E 'Machine:.*AArch64'
 mods=$state/work/modules/lib/modules/$release
 find "$mods" -maxdepth 1 -type l \( -name build -o -name source \) -delete
 [[ -n $(find "$mods/kernel" -name '*.ko*' -print -quit) ]] || die 'No modules built'
+if [[ $release == 7.4.*-senemos-development ]]; then
+    bash "$here/check-uke74.sh" "$src" "$out/.config" "$state/work/modules/lib/modules/$release"
+fi
 tar -C "$state/work/modules" -cf - lib | zstd -T"$jobs" -3 -q >"$result/modules.tar.zst"
 if [[ -n ${SENEMOS_INITRAMFS_COMMON:-} ]]; then
     [[ $mode == --image-only && $reuse == off && -v SENEMOS_IMAGE_RELEASE ]] ||

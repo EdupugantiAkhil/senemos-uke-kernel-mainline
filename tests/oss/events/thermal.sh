@@ -10,6 +10,13 @@ cat <<'PRE'
 #include <errno.h>
 #include <assert.h>
 #include <stdbool.h>
+#include <stdint.h>
+typedef uint64_t u64;
+static u64 now_ns;
+static u64 ktime_get_ns(void) { return now_ns; }
+PRE
+sed -n '/^struct uke_sot {/,/^struct ktz8866 {/{ /^struct ktz8866 {/!p; }' "$linux/drivers/video/backlight/ktz8866.c"
+cat <<'PRE'
 #include "ktz8866-uke-levels.h"
 #define ARRAY_SIZE(x) (sizeof(x)/sizeof(x[0]))
 #define BIT(n) (1u<<(n))
@@ -26,6 +33,7 @@ cat <<'PRE'
 static int current=1,uke_panel_caller=0;
 struct ktz8866_state {unsigned int enable,lsb,msb;};
 struct ktz8866 {
+ struct uke_sot sot;
  struct ktz8866 *peer;
  int lock;
  unsigned int requested,ceiling,applied;
@@ -73,6 +81,13 @@ int main(void)
  #define set(v) do {assert(!ktz8866_uke_set_state(&cooler,(v))); assert(!ktz8866_uke_cur_state(&cooler,&state)&&state==(v));}while(0)
  #define pair() do {assert(ktz8866_state_equal(&k.hw,&secondary.hw));assert((k.hw.msb*8+(k.hw.lsb&7))==ktz8866_uke_code(k.applied));}while(0)
  request(1500);pair();assert(!k.limited&&notices==0);
+ assert(k.sot.lit && uke_sot_read(&k.sot,0)==0);
+ now_ns=600001; request(400); now_ns=86400000000000ULL;
+ assert(uke_sot_read(&k.sot,now_ns)==now_ns);
+ mock_blank=true; request(0); assert(!k.sot.lit);
+ now_ns+=123456789; assert(uke_sot_read(&k.sot,now_ns)==86400000000000ULL);
+ mock_blank=false; request(1500); now_ns+=999999;
+ assert(uke_sot_read(&k.sot,now_ns)==86400000999999ULL);
  int prev=reads;
  set(1);assert(!k.limited&&notices==0&&reads==prev);
  set(100);assert(k.limited&&notices==1&&k.ceiling==1247&&k.applied==1247);
