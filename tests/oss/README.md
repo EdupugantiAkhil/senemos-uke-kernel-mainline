@@ -11,6 +11,14 @@ bash tests/storage/test-ufs-queue.sh
 bash tests/storage/test-ufs-window.sh
 ```
 
+To check the battery work queue and LED consumers, set `linux` to the
+prepared 7.4.x kernel source directory and run these checks on the host.
+
+```bash
+bash tests/power/battery-status-publication.sh "$linux/drivers/power/supply/qcom_battmgr.c"
+bash tests/power/test-power-leds.sh "$linux"
+```
+
 ## Inventory
 
 Set `expected` to the exact approved kernel release from the signed
