@@ -15,6 +15,13 @@ bash tests/storage/test-ufs-queue.sh
 bash tests/storage/test-ufs-window.sh
 ```
 
+The 7.4.x power tests use the same prepared kernel sources.
+
+```bash
+bash tests/power/battery-status-publication.sh "$linux/drivers/power/supply/qcom_battmgr.c"
+bash tests/power/test-power-leds.sh "$linux"
+```
+
 ## Inventory
 
 Set `expected` to the exact approved kernel release from the signed

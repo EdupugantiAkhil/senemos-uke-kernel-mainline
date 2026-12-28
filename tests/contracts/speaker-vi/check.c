@@ -9,6 +9,8 @@ typedef uint8_t u8;
 typedef uint16_t u16;
 typedef int16_t s16;
 typedef int32_t s32;
+typedef long long s64;
+typedef uint32_t u32;
 typedef uint16_t __le16;
 typedef uint32_t __le32;
 
@@ -90,6 +92,8 @@ static int uke_vi_port_read(int port, enum uke_vi_pcm_layout *layout)
 	return ret;
 }
 
+#undef static_assert
+#define static_assert(expr) _Static_assert(expr, #expr)
 #include "actual-layout-sample.inc"
 
 enum {
@@ -174,7 +178,7 @@ static void fill_planar(u8 *buffer)
 	}
 }
 
-static int sample(const u8 *buffer, struct uke_vi_snapshot *snapshot, bool halfwords)
+static int sample(const u8 *buffer, struct uke_vi_snapshot *snapshot, int report)
 {
 	struct uke_vi_session session = {
 		.buffer = buffer, .port = 1, .address = transaction.address_low,
@@ -182,9 +186,9 @@ static int sample(const u8 *buffer, struct uke_vi_snapshot *snapshot, bool halfw
 	int ret;
 
 	transport_calls = 0;
-	ret = uke_vi_session_sample(&session, snapshot, halfwords);
+	ret = uke_vi_session_sample(&session, snapshot, report);
 	assert(transport_calls == 4 && session.attempted);
-	assert(uke_vi_session_sample(&session, snapshot, halfwords) == -EALREADY);
+	assert(uke_vi_session_sample(&session, snapshot, report) == -EALREADY);
 	return ret;
 }
 
@@ -225,6 +229,88 @@ static void check_stats(const u8 *buffer)
 	}
 }
 
+#ifdef CONFIG_RUST
+/* Simulate the exact seq_file format emitted by the kernel. */
+static void emit(struct uke_vi_snapshot snapshot)
+{
+	unsigned int channel;
+
+#define seq_puts(file, value) fputs(value, stdout)
+#define seq_printf(file, ...) printf(__VA_ARGS__)
+#include "actual-print.inc"
+#undef seq_printf
+#undef seq_puts
+}
+
+static void check_moments(u8 *buffer, unsigned int pattern)
+{
+	struct uke_vi_moments expected[UKE_VI_CHANNELS] = {};
+	struct uke_vi_snapshot snapshot;
+	bool planar = reply_layout == UKE_VI_PCM_DEINTERLEAVED_PACKED;
+
+	memset(&snapshot, 0xa5, sizeof(snapshot));
+	for (unsigned int lane = 0; lane < UKE_VI_CHANNELS; lane++) {
+		struct uke_vi_moments *m = &expected[lane];
+		int prev[2] = {};
+
+		for (unsigned int i = 0; i < PCM_FRAMES; i++) {
+			unsigned int block = i / SAMPLES_PER_DSP_FRAME;
+			unsigned int pos = planar ? lane * PCM_FRAMES + i : i * UKE_VI_CHANNELS + lane;
+			int x = (int)((i * 613 + 331 * lane) % 2001) - 1000;
+			int v[] = { x + 200, -(int)(lane + 1) * x + 50 };
+
+			if (pattern == 1) {
+				if (block == lane)
+					v[0] = 117;
+				if (block == 4 - lane)
+					v[1] = 0;
+			} else if (pattern == 2) {
+				v[0] = lane & 1 ? INT16_MAX : INT16_MIN;
+				v[1] = lane & 2 ? INT16_MIN : INT16_MAX;
+			} else if (pattern == 3) {
+				v[0] = block;
+				v[1] = i % 48 == 47 ? INT16_MIN : 0;
+			} else if (pattern == 4) {
+				v[0] = v[1] = 0;
+			}
+			put_word(buffer + 4 * pos, (u16)v[0] | ((u32)(u16)v[1] << 16));
+			for (int j = 0; j < 2; j++) {
+				m->sum[j] += v[j];
+				m->squares[j] += (s64)v[j] * v[j];
+				m->magnitude[j] += v[j] < 0 ? -v[j] : v[j];
+				m->rails[j] += v[j] == INT16_MAX || v[j] == INT16_MIN;
+				if (i % 48 && v[j] != prev[j])
+					m->moving[j] |= 1U << block;
+				prev[j] = v[j];
+			}
+			m->product += (s64)v[0] * v[1];
+		}
+	}
+	assert(sample(buffer, &snapshot, UKE_VI_MOMENTS) == 0);
+	assert(snapshot.frames == PCM_FRAMES);
+	assert(memcmp(expected, snapshot.lanes, sizeof(expected)) == 0);
+	if (planar)
+		emit(snapshot);
+}
+
+static void check_contract(u8 *buffer)
+{
+	struct uke_vi_snapshot snapshot = {};
+	struct uke_vi_moments untouched[UKE_VI_CHANNELS] = {};
+
+	assert(!uke_vi_measure(NULL, PCM_BYTES, true, snapshot.lanes));
+	assert(!uke_vi_measure(buffer, PCM_BYTES, true, NULL));
+	for (unsigned int len = 0; len <= UKE_VI_MAX_READ_BYTES; len++) {
+		if (len != PCM_BYTES)
+			assert(!uke_vi_measure(buffer, len, true, snapshot.lanes));
+	}
+	assert(memcmp(untouched, snapshot.lanes, sizeof(untouched)) == 0);
+	assert(sample(NULL, &snapshot, 77) == -EINVAL);
+	for (unsigned int pattern = 0; pattern <= 4; pattern++)
+		check_moments(buffer, pattern);
+}
+#endif
+
 int main(void)
 {
 	struct uke_vi_snapshot snapshot = {};
@@ -258,6 +344,10 @@ int main(void)
 
 	fill_planar(planar_data);
 	check_stats(planar_data);
+#ifdef CONFIG_RUST
+	check_contract(planar_data);
+	fill_planar(planar_data);
+#endif
 	reply_layout = UKE_VI_PCM_INTERLEAVED;
 	assert(sample(planar_data, &snapshot, false) == 0);
 	assert(snapshot.minimum[1] != (s32)packed_word(1, PCM_FRAMES - 1));
@@ -266,6 +356,12 @@ int main(void)
 			put_word(interleaved_data + s * UKE_VI_FRAME_BYTES + lane * 4,
 				 packed_word(lane, s));
 	check_stats(interleaved_data);
+#ifdef CONFIG_RUST
+	check_contract(interleaved_data);
+	put_word(completion + 16, PCM_BYTES - UKE_VI_FRAME_BYTES);
+	assert(sample(NULL, &snapshot, UKE_VI_MOMENTS) == -EPROTO);
+	put_word(completion + 16, PCM_BYTES);
+#endif
 
 	reply_layout = UKE_VI_PCM_NONE;
 	assert(sample(NULL, &snapshot, false) == -ENODATA);
