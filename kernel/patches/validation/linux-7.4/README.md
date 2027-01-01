@@ -3,6 +3,10 @@
 Run host checks on the PC. Keep the development output separate from
 installable releases.
 
+* `check-iris-serial.sh TREE` exercises capture readiness, busy thresholds,
+  multiple sessions, clock restoration and CPU latency expiry with host stubs.
+  Run with `CC=gcc` and `CC=clang`.
+
 * `check-power-profiles.sh TREE` checks launch placement, CPU limits, memory votes,
   station idle intervals, GPU and UFS scaling, bandwidth and QoS rollback with GCC and Clang.
   Keep the profile changes paired with the matching touch fixture.

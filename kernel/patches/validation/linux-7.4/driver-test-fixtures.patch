@@ -478,7 +478,18 @@
  	struct iris_core *core;
  	u32 codec;
  	int domain;
-@@ -64,7 +65,7 @@
+@@ -61,10 +62,18 @@
+ awk '/^#define / {print}' "$buffers" >>"$scratch/negotiation.c"
+ awk '/^u32 iris_yuv_buffer_size_(p010|qc10c)\(/ {body = 1} body {print} /^}/ {body = 0}' \
+     "$buffers" >>"$scratch/negotiation.c"
++if grep -q '^u32 iris_raw_buffer_size(' "$buffers"; then
++    header="$(dirname "$buffers")/../../../../../include/linux/soc/qcom/iris-buffer.h"
++    printf 'typedef uint64_t u64;\n#define U32_MAX UINT32_MAX\n' >>"$scratch/negotiation.c"
++    sed -n '/^struct qcom_iris_nv12 {/,/^}/p; /^static inline bool qcom_iris_nv12_layout(/,/^}/p' \
++        "$header" >>"$scratch/negotiation.c"
++    sed -n '/^static u32 iris_yuv_buffer_size_\(nv12\|qc08c\)(/,/^}/p; /^u32 iris_raw_buffer_size(/,/^}/p' \
++        "$buffers" >>"$scratch/negotiation.c"
++fi
  awk '
      /^static const u32 iris_venc_formats_/ {array = 1}
      /^static bool (iris_venc_.*_supported|check_format)\(/ ||

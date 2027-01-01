@@ -1,2 +1,3 @@
 patches/01-media-iris-raise-the-clock-for-decode-limited-serial-clients.patch
 patches/02-media-iris-keep-CPUs-out-of-deep-idle-for-saturated-.patch
+patches/03-media-iris-bound-serial-votes-to-active-decode.patch

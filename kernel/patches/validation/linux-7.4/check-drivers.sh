@@ -40,6 +40,7 @@ for name in uke-camss-ipp-exposure-timing-737 uke-camss-sf-icc-737 uke-typec-det
  esac
 done
 for d in "$PWD"/suite/uke-camss-{port*,vfe*}; do run "${d##*/}" "$d"/check*.sh "$root" "$d"; done
+run serial "$here/check-iris-serial.sh" "$root"
 run qc10c suite/uke-iris-qc*/check-negotiation.sh "$iris/iris_venc.c" "$iris/iris_buffer.c"
 run slices suite/uke-iris-au*/check-iris-au-slices.sh "$iris"
 run layers suite/uke-iris-live*/iris-live-layer-count-contract.sh "$iris"
