@@ -1,0 +1,7 @@
+67475740897db92f79310024ea61d78cb0fa1b1433da5e24713c65f27f7049ef  README.md
+a48399c917fbf58f15c6adc9cecf2f3ebc4ee1d0adb9973e328412801a350d21  series
+96240a25bbde5a94eda48aad5c06a2f2b861ca1b43f088a2913a7bd9c45482ff  build-with-layer.sh
+d60438b589b5e287d72c662226e0a549382c06151203b17c6985e4cab2cccb7f  preimages.sha256
+e54abc986a6219f8045c39d63838df16bb9777b5f8246c43df7a1ee3de38305c  postimages.sha256
+ad7e21a7afd86574d82e531e29fbb3976a143bc904e0905a92fc260a127acd5f  patches/01-media-iris-raise-the-clock-for-decode-limited-serial-clients.patch
+378fb3a1c812312f3fc775b8704debed8cd8fdd81c3d6a044b2f4a7de4aee5ed  patches/02-media-iris-keep-CPUs-out-of-deep-idle-for-saturated-.patch

@@ -1,0 +1,7 @@
+27935d9e23e8936cf0122dd6016f3467f79036d1b35cc575e52ca48083d0e708  drivers/media/platform/qcom/iris/iris_buffer.c
+87464edd8147ec846cad5116fa41ab1d10f7c6afa48dde42bbb33261537c69c1  drivers/media/platform/qcom/iris/iris_core.h
+bd2ff0f37a28ce68f673ca3d83a9a63ff5e5d233220ae833e0e432d9074ca21f  drivers/media/platform/qcom/iris/iris_instance.h
+87b3a1f57b68dbd90bb74219a9e825eced9702c8bcd853e9b8646bd66b3f8a1c  drivers/media/platform/qcom/iris/iris_power.c
+ef223b142fd4260490a99d8aa035e0ac321cb3015ffad7dda78092821ac721c6  drivers/media/platform/qcom/iris/iris_power.h
+3a7fc71a607f169caaff77d89c12b9083261e8d87ec0ce48f19b089ea8eab966  drivers/media/platform/qcom/iris/iris_probe.c
+55ed8e7ad95c4350595bd4d8b22443b1ed4aafce2f473819a9fff10ff2c03fc7  drivers/media/platform/qcom/iris/iris_vdec.c

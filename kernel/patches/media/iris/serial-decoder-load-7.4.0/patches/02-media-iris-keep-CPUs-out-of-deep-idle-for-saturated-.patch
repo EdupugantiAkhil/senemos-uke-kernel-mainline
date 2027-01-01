@@ -1,0 +1,152 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Akhil <60013839+EdupugantiAkhil@users.noreply.github.com>
+Date: Fri, 1 Jan 2027 10:31:06 +0530
+Subject: [PATCH] media: iris: keep CPUs out of deep idle for saturated serial
+ clients
+
+A client which waits for each picture before queueing the next input
+sleeps and wakes at least twice per picture. On SM7675 the CPU C3 and
+cluster idle states take 1150 to 1850 us to leave. At 210 pictures per
+second, 1080p60 at 3.5x, a picture has 4760 us in total. In the low-power
+profile Chrome then falls behind although the decoder itself is fast
+enough.
+
+Request a CPU latency limit of 100 us while such a client is limited by
+decode time. This excludes the deep states but still allows WFI. Every
+saturated input renews the request. Delayed work drops it 300 ms after
+the last one, so that it ends without any action of the client.
+---
+ drivers/media/platform/qcom/iris/iris_core.h  |  3 ++
+ drivers/media/platform/qcom/iris/iris_power.c | 39 +++++++++++++++++++
+ drivers/media/platform/qcom/iris/iris_power.h |  3 ++
+ drivers/media/platform/qcom/iris/iris_probe.c |  5 +++
+ drivers/media/platform/qcom/iris/iris_vdec.c  |  3 ++
+ 5 files changed, 53 insertions(+)
+
+diff --git a/drivers/media/platform/qcom/iris/iris_core.h b/drivers/media/platform/qcom/iris/iris_core.h
+index 804f46b..0c63ab8 100644
+--- a/drivers/media/platform/qcom/iris/iris_core.h
++++ b/drivers/media/platform/qcom/iris/iris_core.h
+@@ -9,6 +9,7 @@
+ #include <linux/types.h>
+ #include <linux/dma-mapping.h>
+ #include <linux/pm_domain.h>
++#include <linux/pm_qos.h>
+ #include <media/v4l2-device.h>
+ 
+ #include "iris_hfi_common.h"
+@@ -171,6 +172,8 @@ struct iris_core {
+ 	struct completion			core_init_done;
+ 	u32					intr_status;
+ 	struct delayed_work			sys_error_handler;
++	struct pm_qos_request			cpu_latency_req;
++	struct delayed_work			cpu_latency_release;
+ 	struct list_head			instances;
+ 	/* encoder and decoder have overlapping caps, so two different arrays are required */
+ 	struct platform_inst_fw_cap		inst_fw_caps_dec[INST_FW_CAP_MAX];
+diff --git a/drivers/media/platform/qcom/iris/iris_power.c b/drivers/media/platform/qcom/iris/iris_power.c
+index 0f34bc7..115cca0 100644
+--- a/drivers/media/platform/qcom/iris/iris_power.c
++++ b/drivers/media/platform/qcom/iris/iris_power.c
+@@ -204,3 +204,42 @@ int iris_scale_power(struct iris_inst *inst)
+ 
+ 	return iris_vote_interconnects(inst);
+ }
++
++/*
++ * A one-at-a-time client sleeps and wakes at least twice per picture. Leaving a
++ * deep CPU idle state takes 1 to 2 ms, a large part of the time available for a
++ * picture at high rates. This still allows WFI.
++ */
++#define IRIS_SERIAL_CPU_LATENCY_US	100
++
++static void iris_release_cpu_latency(struct work_struct *work)
++{
++	struct iris_core *core =
++			container_of(work, struct iris_core, cpu_latency_release.work);
++
++	cpu_latency_qos_update_request(&core->cpu_latency_req, PM_QOS_DEFAULT_VALUE);
++}
++
++static void iris_remove_cpu_latency(void *data)
++{
++	struct iris_core *core = data;
++
++	cancel_delayed_work_sync(&core->cpu_latency_release);
++	cpu_latency_qos_remove_request(&core->cpu_latency_req);
++}
++
++int iris_init_cpu_latency(struct iris_core *core)
++{
++	INIT_DELAYED_WORK(&core->cpu_latency_release, iris_release_cpu_latency);
++	cpu_latency_qos_add_request(&core->cpu_latency_req, PM_QOS_DEFAULT_VALUE);
++
++	return devm_add_action_or_reset(core->dev, iris_remove_cpu_latency, core);
++}
++
++/* Each saturated input renews the request. It ends by itself when they stop. */
++void iris_hold_cpu_latency(struct iris_core *core)
++{
++	cpu_latency_qos_update_request(&core->cpu_latency_req, IRIS_SERIAL_CPU_LATENCY_US);
++	mod_delayed_work(system_percpu_wq, &core->cpu_latency_release,
++			 nsecs_to_jiffies(3 * IRIS_SERIAL_WINDOW_NS));
++}
+diff --git a/drivers/media/platform/qcom/iris/iris_power.h b/drivers/media/platform/qcom/iris/iris_power.h
+index 564808d..7ae6577 100644
+--- a/drivers/media/platform/qcom/iris/iris_power.h
++++ b/drivers/media/platform/qcom/iris/iris_power.h
+@@ -6,11 +6,14 @@
+ #ifndef __IRIS_POWER_H__
+ #define __IRIS_POWER_H__
+ 
++struct iris_core;
+ struct iris_inst;
+ 
+ /* Sampling window for the load of a one-at-a-time decoder client. */
+ #define IRIS_SERIAL_WINDOW_NS	(100 * NSEC_PER_MSEC)
+ 
+ int iris_scale_power(struct iris_inst *inst);
++int iris_init_cpu_latency(struct iris_core *core);
++void iris_hold_cpu_latency(struct iris_core *core);
+ 
+ #endif
+diff --git a/drivers/media/platform/qcom/iris/iris_probe.c b/drivers/media/platform/qcom/iris/iris_probe.c
+index f7441a4..54dce9e 100644
+--- a/drivers/media/platform/qcom/iris/iris_probe.c
++++ b/drivers/media/platform/qcom/iris/iris_probe.c
+@@ -17,6 +17,7 @@
+ #include "iris_core.h"
+ #include "iris_ctrls.h"
+ #include "iris_firmware.h"
++#include "iris_power.h"
+ #include "iris_vidc.h"
+ #include "iris_vpu_common.h"
+ 
+@@ -331,6 +332,10 @@ static int iris_probe(struct platform_device *pdev)
+ 	INIT_LIST_HEAD(&core->instances);
+ 	INIT_DELAYED_WORK(&core->sys_error_handler, iris_sys_error_handler);
+ 
++	ret = iris_init_cpu_latency(core);
++	if (ret)
++		return ret;
++
+ 	core->reg_base = devm_platform_ioremap_resource(pdev, 0);
+ 	if (IS_ERR(core->reg_base))
+ 		return PTR_ERR(core->reg_base);
+diff --git a/drivers/media/platform/qcom/iris/iris_vdec.c b/drivers/media/platform/qcom/iris/iris_vdec.c
+index f0e7f96..b99f65c 100644
+--- a/drivers/media/platform/qcom/iris/iris_vdec.c
++++ b/drivers/media/platform/qcom/iris/iris_vdec.c
+@@ -485,6 +485,9 @@ static void iris_vdec_track_serial_load(struct iris_inst *inst, u64 now_ns)
+ 		inst->serial_busy_ns = 0;
+ 	}
+ 
++	if (inst->serial_saturated)
++		iris_hold_cpu_latency(inst->core);
++
+ 	/* The new input is already on the ready list. */
+ 	inst->serial_input_ns = v4l2_m2m_num_src_bufs_ready(inst->m2m_ctx) == 1 ? now_ns : 0;
+ }
+-- 
+2.56.1
+
