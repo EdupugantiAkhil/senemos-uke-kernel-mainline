@@ -21,6 +21,8 @@ sed -n '
         /^static void o82_ambient_init(/!p
     }
 ' "$panel-ambient.h" > "$work/worker.h"
+sed -n '/^static inline u16 dpu_crtc_o82_attenuate(/,/^}/p' \
+    "$kernel/drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.h" >> "$work/worker.h"
 flags=(-std=gnu11 -Wall -Wextra -Werror -O2 -I"$work")
 if [[ ${SANITIZE:-0} == 1 ]]; then
     flags+=('-fsanitize=address,undefined' -fno-sanitize-recover=all -fno-omit-frame-pointer)

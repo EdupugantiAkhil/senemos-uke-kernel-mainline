@@ -1637,10 +1637,10 @@ index 0000000000000000000000000000000000000000..f35396c38304b7fd55393fbe06f75642
 +                moisture/thermal/cutoff qualification or actuator admission.
 diff --git a/Documentation/ABI/testing/sysfs-driver-uke-ssc b/Documentation/ABI/testing/sysfs-driver-uke-ssc
 new file mode 100644
-index 0000000000000000000000000000000000000000..664a16ed277cf6cd1693f2a538517eff48e802c6
+index 0000000000000000000000000000000000000000..9bdea50171a72194a6eba542cd2b0b32d2ff3b74
 --- /dev/null
 +++ b/Documentation/ABI/testing/sysfs-driver-uke-ssc
-@@ -0,0 +1,87 @@
+@@ -0,0 +1,100 @@
 +What:           /sys/devices/.../ssc_service_count
 +Date:           November 2026
 +Contact:        Uke Linux maintainers
@@ -1728,6 +1728,19 @@ index 0000000000000000000000000000000000000000..664a16ed277cf6cd1693f2a538517eff
 +                read snapshots only status under the existing state lock.
 +                Separate files may reflect different snapshots. No client ID,
 +                SUID, sample, timestamp or calibration payload is exported.
++
++What:		/sys/bus/iio/devices/iio:deviceX/in_intensity_{red,green,blue}_raw
++What:		/sys/bus/iio/devices/iio:deviceX/in_count_raw
++Date:		January 2027
++Contact:	Senemos Uke kernel project
++Description:
++		Front STK3BCx only. The three positive optical components
++		are relative firmware readings multiplied by 1000, without
++		physical calibration. Count reports the low 31 bits of the
++		sample sequence. Read count before and after the triplet and
++		reject a mismatch. The direct snapshot lasts up to 250 ms.
++		Two-field lux reports do not supply RGB. These channels do
++		not change the illuminance buffer layout or sampling rate.
 diff --git a/Documentation/ABI/testing/sysfs-driver-uke-ssc-proximity-input b/Documentation/ABI/testing/sysfs-driver-uke-ssc-proximity-input
 new file mode 100644
 index 0000000000000000000000000000000000000000..38af21a37eae9a0a1b7381c8bb458fce921ec7ea
@@ -2720,10 +2733,10 @@ index 0000000000000000000000000000000000000000..d292ec2ae46496c8f4bcbe536eee577a
 +		No event payloads, process names or touch positions are stored.
 diff --git a/Documentation/ABI/testing/sysfs-module-panel-xiaomi-o82 b/Documentation/ABI/testing/sysfs-module-panel-xiaomi-o82
 new file mode 100644
-index 0000000000000000000000000000000000000000..7f0b535774db7826e4b1d137dc1a0135fdde9d57
+index 0000000000000000000000000000000000000000..45bf16e66b8b374ab5e346482fcb9e093583ad99
 --- /dev/null
 +++ b/Documentation/ABI/testing/sysfs-module-panel-xiaomi-o82
-@@ -0,0 +1,38 @@
+@@ -0,0 +1,63 @@
 +What:		/sys/module/panel_xiaomi_o82/parameters/white_balance
 +Date:		December 2026
 +Contact:	Senemos Uke kernel project
@@ -2762,6 +2775,31 @@ index 0000000000000000000000000000000000000000..7f0b535774db7826e4b1d137dc1a0135
 +		returns ENODATA. Keep the data private. The three bytes do
 +		not establish xy coordinates or a color correction matrix.
 +		Reading this file leaves the active color pipeline unchanged.
++
++What:		/sys/module/panel_xiaomi_o82/parameters/ambient_rgb
++Date:		January 2027
++Contact:	Senemos Uke kernel project
++Description:
++		Use front RGB for automatic SDR white balance (default Y).
++		N selects the scalar front color source alone. Manual mode
++		does not request optical data. A coherent warm spectrum can
++		set the target even at startup. Opposing scalar and optical
++		trends suppress correction. A weak warm cast needs a second
++		event if the scalar reading does not confirm it.
++
++What:		/sys/module/panel_xiaomi_o82/parameters/ambient_rgb_status
++Date:		January 2027
++Contact:	Senemos Uke kernel project
++Description:
++		Read-only counters since probe. valid counts accepted RGB
++		readings, used counts RGB contributions with scalar input,
++		conflict counts opposing trends and missing counts absent or
++		rejected triplets. fallback counts targets confirmed by two
++		distinct optical events when the scalar source has no data.
++		applied is the signed adaptive shift in driver units.
++		Negative values reduce blue and positive values reduce red.
++		Reads do not request a sensor update. Returns inactive
++		without a panel. No absolute temperature is inferred.
 diff --git a/Documentation/ABI/testing/sysfs-platform-uke-dp b/Documentation/ABI/testing/sysfs-platform-uke-dp
 new file mode 100644
 index 0000000000000000000000000000000000000000..ed7e35822a54292241e2dba3424f0fed312844a9
@@ -15844,10 +15882,10 @@ index 0000000000000000000000000000000000000000..7915c57923d3bfb68db41e8d55faecac
 +}
 diff --git a/arch/arm64/kernel/uke-hardware.h b/arch/arm64/kernel/uke-hardware.h
 new file mode 100644
-index 0000000000000000000000000000000000000000..647d1ecc93410316529e2e1ff532a1435069e5ee
+index 0000000000000000000000000000000000000000..478b7a7655b390303b1445f5e27cc07c50d09ac6
 --- /dev/null
 +++ b/arch/arm64/kernel/uke-hardware.h
-@@ -0,0 +1,499 @@
+@@ -0,0 +1,519 @@
 +/* SPDX-License-Identifier: GPL-2.0-only */
 +/* Board identity and firmware-owned sensor descriptions; no bus probing. */
 +static int UKE_INIT uke_hardware_child(void *fdt, int parent, const char *name)
@@ -15948,7 +15986,10 @@ index 0000000000000000000000000000000000000000..647d1ecc93410316529e2e1ff532a143
 +	int sensor = fdt_path_offset(fdt, sensor_path);
 +	int panel = fdt_path_offset(fdt, panel_path);
 +	int input, firmware;
-+	u32 provider, consumer;
++	u32 provider, consumer, front;
++	static const char names[] = "ambient-color\0red\0green\0blue\0sample";
++	fdt32_t channels[9];
++	int i;
 +
 +	if (sensor < 0 || panel < 0 ||
 +	    (fdt_node_check_compatible(fdt, panel, "xiaomi,o82-36-02-0a") &&
@@ -15964,6 +16005,23 @@ index 0000000000000000000000000000000000000000..647d1ecc93410316529e2e1ff532a143
 +	if (fdt_setprop_u32(fdt, sensor, "#io-channel-cells", 0))
 +		return;
 +
++	/* The timestamp keeps index 1. Direct-only channels follow it. */
++	sensor = fdt_path_offset(fdt, "/firmware/ssc-sensors/front-light");
++	if (sensor < 0)
++		return;
++	front = fdt_get_phandle(fdt, sensor);
++	if (!front &&
++	    (fdt_generate_phandle(fdt, &front) ||
++	     fdt_setprop_u32(fdt, sensor, "phandle", front)))
++		return;
++	if (fdt_setprop_u32(fdt, sensor, "#io-channel-cells", 1))
++		return;
++	channels[0] = cpu_to_fdt32(provider);
++	for (i = 0; i < 4; i++) {
++		channels[1 + 2 * i] = cpu_to_fdt32(front);
++		channels[2 + 2 * i] = cpu_to_fdt32(i + 2);
++	}
++
 +	/* Leave IIO on a descriptor node so fw_devlink cannot defer panel probe. */
 +	firmware = fdt_path_offset(fdt, "/firmware");
 +	if (firmware < 0 || fdt_path_offset(fdt, input_path) != -FDT_ERR_NOTFOUND)
@@ -15973,10 +16031,10 @@ index 0000000000000000000000000000000000000000..647d1ecc93410316529e2e1ff532a143
 +					    "xiaomi,uke-o82-ambient-color-input"))
 +		return;
 +	input = fdt_path_offset(fdt, input_path);
-+	if (fdt_setprop_u32(fdt, input, "io-channels", provider))
++	if (fdt_setprop(fdt, input, "io-channels", channels, sizeof(channels)))
 +		return;
 +	input = fdt_path_offset(fdt, input_path);
-+	if (fdt_setprop_string(fdt, input, "io-channel-names", "ambient-color"))
++	if (fdt_setprop(fdt, input, "io-channel-names", names, sizeof(names)))
 +		return;
 +	input = fdt_path_offset(fdt, input_path);
 +	if (fdt_generate_phandle(fdt, &consumer) ||
@@ -58687,7 +58745,7 @@ index 3740bc97422caf94e790e11fb2b8d08851f00d46..0ae7e8a55e6b76867af2a4e5bd9cc878
  int dpu_core_perf_crtc_update(struct drm_crtc *crtc,
  			      int params_changed);
 diff --git a/drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.c b/drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.c
-index 77a2d1f6700d0a956b95785c40e3f0eabf0ba967..f79fd96b6029c69ef8d9a2d32424a07bf079457c 100644
+index 77a2d1f6700d0a956b95785c40e3f0eabf0ba967..48e70180bcab6f03d4d962ced773bccd50f4d6cc 100644
 --- a/drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.c
 +++ b/drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.c
 @@ -10,18 +10,23 @@
@@ -59652,7 +59710,7 @@ index 77a2d1f6700d0a956b95785c40e3f0eabf0ba967..f79fd96b6029c69ef8d9a2d32424a07b
 +	if (state->crtc->funcs != &dpu_crtc_funcs ||
 +	    connector->connector_type != DRM_MODE_CONNECTOR_DSI)
 +		return -EOPNOTSUPP;
-+	if (state->connector_mask != mask || red > 4096 || blue > 4096)
++	if (state->connector_mask != mask || red > 4096 || blue > 8192)
 +		return -EINVAL;
 +	if ((red || blue) && !dpu_crtc_has_dspp(state))
 +		return -EAGAIN;
@@ -59686,7 +59744,7 @@ index 77a2d1f6700d0a956b95785c40e3f0eabf0ba967..f79fd96b6029c69ef8d9a2d32424a07b
  	if (dpu_kms->catalog->dspp_count) {
  		const struct dpu_dspp_cfg *dspp = &dpu_kms->catalog->dspp[0];
 diff --git a/drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.h b/drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.h
-index 6eaba5696e8e6bd1246a9895c4c8714ca6589b10..0860963d5d75691289bf0abf29223cd0e890d02a 100644
+index 6eaba5696e8e6bd1246a9895c4c8714ca6589b10..652a272a0e8e13d9eb179459424b5b7ce7f70434 100644
 --- a/drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.h
 +++ b/drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.h
 @@ -10,7 +10,9 @@
@@ -59757,7 +59815,7 @@ index 6eaba5696e8e6bd1246a9895c4c8714ca6589b10..0860963d5d75691289bf0abf29223cd0
 +	unsigned int o82_runtime_floor;
 +	bool needs_gamma_lut;
 +
-+	/* DSI-only red and blue reductions, in 1/4096 units. */
++	/* DSI-only Q12 reductions. Automatic warmth can scale blue to 2x. */
 +	u32 o82_balance;
 +	u32 o82_balance_mask;
 +	bool o82_balance_forbidden;
@@ -85911,10 +85969,10 @@ index 0000000000000000000000000000000000000000..d1573d592a9c1ee89e50659821a95287
 +};
 diff --git a/drivers/gpu/drm/panel/panel-xiaomi-o82-ambient.h b/drivers/gpu/drm/panel/panel-xiaomi-o82-ambient.h
 new file mode 100644
-index 0000000000000000000000000000000000000000..df5cc5531dae236980e73056d8cc6dee3d0e93bb
+index 0000000000000000000000000000000000000000..7164f0ae52da46e5fac59d3c1214ccee05210fd8
 --- /dev/null
 +++ b/drivers/gpu/drm/panel/panel-xiaomi-o82-ambient.h
-@@ -0,0 +1,379 @@
+@@ -0,0 +1,585 @@
 +/* SPDX-License-Identifier: GPL-2.0-only */
 +/* Ambient white balance for the fitted Uke display. */
 +
@@ -85923,8 +85981,11 @@ index 0000000000000000000000000000000000000000..df5cc5531dae236980e73056d8cc6dee
 +#if IS_REACHABLE(CONFIG_IIO)
 +#define O82_AMBIENT_ONE 4096
 +#define O82_AMBIENT_DEADBAND 224
-+#define O82_AMBIENT_STEP 328
-+#define O82_AMBIENT_STALE_SECONDS 25
++#define O82_AMBIENT_STEP 160
++#define O82_AMBIENT_RAMP_MS 40
++#define O82_AMBIENT_SAMPLE_MS 1500
++#define O82_AMBIENT_RETRY_MS 3000
++#define O82_AMBIENT_STALE_SECONDS 8
 +#define O82_BALANCE_PERCENT_MASK 127U
 +#define O82_BALANCE_BLUE_SHIFT 7
 +#define O82_BALANCE_STRENGTH_SHIFT 14
@@ -85939,6 +86000,30 @@ index 0000000000000000000000000000000000000000..df5cc5531dae236980e73056d8cc6dee
 +static struct o82_panel *o82_balance_panel;
 +static u32 o82_balance = O82_BALANCE_AUTOMATIC | (100U << O82_BALANCE_STRENGTH_SHIFT);
 +
++static bool ambient_rgb = true;
++module_param(ambient_rgb, bool, 0644);
++MODULE_PARM_DESC(ambient_rgb, "Use front optical channels for O82 automatic white balance");
++
++static int o82_spectrum_get(char *buf, const struct kernel_param *kp)
++{
++	struct o82_panel *ctx;
++
++	guard(mutex)(&o82_balance_lock);
++	ctx = o82_balance_panel;
++	if (!ctx)
++		return scnprintf(buf, PAGE_SIZE, "inactive\n");
++	return scnprintf(buf, PAGE_SIZE,
++			 "valid=%u used=%u conflict=%u missing=%u fallback=%u applied=%d\n",
++			 READ_ONCE(ctx->spectral_valid), READ_ONCE(ctx->spectral_used),
++			 READ_ONCE(ctx->spectral_conflicts), READ_ONCE(ctx->spectral_missing),
++			 READ_ONCE(ctx->spectral_fallback), READ_ONCE(ctx->ambient_applied));
++}
++
++static const struct kernel_param_ops o82_spectrum_ops = {
++	.get = o82_spectrum_get,
++};
++module_param_cb(ambient_rgb_status, &o82_spectrum_ops, NULL, 0444);
++
 +static unsigned int o82_balance_percent(u32 settings, unsigned int shift)
 +{
 +	return (settings >> shift) & O82_BALANCE_PERCENT_MASK;
@@ -85947,7 +86032,12 @@ index 0000000000000000000000000000000000000000..df5cc5531dae236980e73056d8cc6dee
 +static unsigned int o82_balance_gain(u32 settings, unsigned int channel,
 +				     unsigned int adaptive)
 +{
-+	return min_t(unsigned int, O82_AMBIENT_ONE, adaptive +
++	/* Keep the manual range intact. Only automatic warmth can use
++	 * the stronger blue reduction, never an increase in panel drive.
++	 */
++	unsigned int scale = channel == O82_BALANCE_BLUE_SHIFT ? 2 : 1;
++
++	return min_t(unsigned int, scale * O82_AMBIENT_ONE, adaptive * scale +
 +		     DIV_ROUND_CLOSEST(o82_balance_percent(settings, channel) *
 +				       O82_AMBIENT_ONE, 100));
 +}
@@ -86024,6 +86114,123 @@ index 0000000000000000000000000000000000000000..df5cc5531dae236980e73056d8cc6dee
 +	return sample < reference ? -(s32)distance : (s32)distance;
 +}
 +
++/* Use one optical event. Do not combine channels from different
++ * subscriptions, and never assume the rear sensor has this format.
++ */
++static u32 o82_spectrum_read(struct device_node *input, u32 *sequence)
++{
++	static const char * const names[] = { "sample", "red", "green", "blue", "sample" };
++	int v[5];
++	unsigned int i;
++	u32 lo, hi;
++
++	for (i = 0; i < ARRAY_SIZE(names); i++) {
++		struct iio_channel *chan;
++		int ret;
++
++		chan = fwnode_iio_channel_get_by_name(of_fwnode_handle(input), names[i]);
++		if (IS_ERR(chan))
++			return 0;
++		ret = iio_read_channel_raw(chan, &v[i]);
++		iio_channel_release(chan);
++		if (ret < 0 || v[i] < 0)
++			return 0;
++	}
++	if (v[0] != v[4])
++		return 0;
++	lo = min(v[1], min(v[2], v[3]));
++	hi = max(v[1], max(v[2], v[3]));
++	/* A broad amber source can exceed 8:1 in red/blue. Require a
++	 * substantial green component before extending that bound.
++	 */
++	if (!lo || (hi > 8ULL * lo &&
++		    !(v[1] >= v[2] && v[2] >= v[3] &&
++		      2ULL * v[2] >= hi && hi <= 12ULL * v[3])))
++		return 0;
++	*sequence = v[0];
++	return div_u64((u64)v[3] * O82_AMBIENT_ONE, v[1]);
++}
++
++/* Equal blue and red is inside the measured white band on O82. A
++ * relative first-sample baseline would learn a warm room as white.
++ * Leave headroom between intermediate light and deep amber.
++ */
++static s32 o82_spectrum_shift(u32 ratio)
++{
++	int delta = O82_AMBIENT_ONE - (int)ratio - O82_AMBIENT_DEADBAND;
++
++	if (ratio > O82_AMBIENT_ONE + O82_AMBIENT_DEADBAND)
++		return o82_ambient_target(ratio, O82_AMBIENT_ONE);
++	if (delta <= 0)
++		return 0;
++	return -min(delta * 6 / 5, O82_AMBIENT_ONE);
++}
++
++static s32 o82_spectrum_target(struct o82_panel *ctx, s32 target, u32 ratio, u32 sequence)
++{
++	s32 pending = ctx->spectral_pending;
++	s32 spectral;
++
++	ctx->spectral_pending = 0;
++
++	if (!ratio) {
++		ctx->spectral_missing++;
++		return target;
++	}
++	ctx->spectral_valid++;
++	spectral = o82_spectrum_shift(ratio);
++	if (!spectral)
++		return 0;
++	if (target && (target < 0) != (spectral < 0)) {
++		ctx->spectral_conflicts++;
++		return 0;
++	}
++	/* Only the warm range has a measured absolute response. */
++	if (spectral < 0) {
++		/* A moving source can leave a brief mild cast. Confirm it
++		 * with CCT or a second report. Strong changes start now.
++		 */
++		if (!target && spectral > -O82_AMBIENT_ONE / 3 &&
++		    !ctx->ambient_filtered) {
++			ctx->spectral_pending = spectral;
++			if (pending >= 0 || sequence == ctx->spectral_sequence) {
++				ctx->spectral_sequence = sequence;
++				return 0;
++			}
++		}
++		ctx->spectral_used++;
++		return spectral;
++	}
++	if (!target)
++		return 0;
++	ctx->spectral_used++;
++	return (3 * target + min(spectral, target)) / 4;
++}
++
++/* With no CCT, require two distinct events in the same direction.
++ * Repeated reads of a single on-change event cannot confirm a cast.
++ */
++static s32 o82_spectrum_fallback(struct o82_panel *ctx, u32 ratio, u32 sequence)
++{
++	s32 change = o82_spectrum_shift(ratio);
++	s32 prior = ctx->spectral_pending;
++
++	if (!ctx->spectral_only)
++		prior = 0;
++	ctx->spectral_only = true;
++	ctx->spectral_valid++;
++	ctx->spectral_sequence = sequence;
++	ctx->spectral_pending = change;
++	if (!change)
++		return 0;
++	if (!prior || (prior < 0) != (change < 0))
++		return ctx->ambient_filtered;
++	ctx->spectral_fallback++;
++	if (change < 0)
++		return max(prior, change);
++	return min(min(prior, change), O82_AMBIENT_ONE / 4);
++}
++
 +static bool o82_ambient_identity(const struct drm_property_blob *blob, unsigned int size)
 +{
 +	const struct drm_color_lut *table;
@@ -86057,7 +86264,8 @@ index 0000000000000000000000000000000000000000..df5cc5531dae236980e73056d8cc6dee
 +
 +static int o82_ambient_commit(struct o82_panel *ctx,
 +			      struct drm_connector *connector,
-+			      unsigned int generation, u32 settings, s32 requested)
++			      unsigned int generation, u32 settings, s32 requested,
++			      bool *ramping)
 +{
 +	struct drm_modeset_acquire_ctx locks;
 +	struct drm_connector_state *output;
@@ -86108,7 +86316,7 @@ index 0000000000000000000000000000000000000000..df5cc5531dae236980e73056d8cc6dee
 +		output->colorspace != DRM_MODE_COLORIMETRY_DEFAULT ||
 +		crtc_state->ctm || crtc_state->degamma_lut ||
 +		!o82_ambient_identity(crtc_state->gamma_lut, output->crtc->gamma_size);
-+	if (ctx->ambient_reference && o82_balance_adapts(settings) && !foreign_color)
++	if (o82_balance_adapts(settings) && !foreign_color)
 +		shift = o82_ambient_limit_shift(previous ? ctx->ambient_applied : 0, requested);
 +	else
 +		shift = 0;
@@ -86116,18 +86324,12 @@ index 0000000000000000000000000000000000000000..df5cc5531dae236980e73056d8cc6dee
 +		o82_balance_gain(settings, 0, max(shift, 0));
 +	blue = foreign_color ? 0 :
 +		o82_balance_gain(settings, O82_BALANCE_BLUE_SHIFT, max(-shift, 0));
++	*ramping = !foreign_color && shift != requested;
 +	if (previous == (red | ((u32)blue << 16))) {
 +		ctx->ambient_correcting = previous != 0;
-+		if (!foreign_color) {
-+			ctx->ambient_applied = shift;
++		ctx->ambient_applied = shift;
++		if (!foreign_color)
 +			ctx->ambient_applied_settings = settings;
-+		}
-+		ret = 0;
-+		goto out;
-+	}
-+	/* Always finish a return to manual gains, even for a sub-step tail. */
-+	if (previous && shift && settings == ctx->ambient_applied_settings &&
-+	    abs(shift - ctx->ambient_applied) < O82_AMBIENT_STEP) {
 +		ret = 0;
 +		goto out;
 +	}
@@ -86169,9 +86371,11 @@ index 0000000000000000000000000000000000000000..df5cc5531dae236980e73056d8cc6dee
 +	struct iio_channel *channel;
 +	unsigned int generation;
 +	unsigned int reference = 0;
++	u32 ratio = 0, sequence = 0;
 +	u32 settings = READ_ONCE(o82_balance);
-+	unsigned long delay = msecs_to_jiffies(10000);
-+	u64 now;
++	unsigned int delay = O82_AMBIENT_RETRY_MS;
++	bool ramping = false;
++	u64 now, ms;
 +	s32 target = 0;
 +	s32 shift = 0;
 +	int value = 0;
@@ -86187,27 +86391,53 @@ index 0000000000000000000000000000000000000000..df5cc5531dae236980e73056d8cc6dee
 +	drm_connector_get(connector);
 +	mutex_unlock(&ctx->lock);
 +
-+	if (!o82_balance_adapts(settings)) {
++	if (ctx->spectral_generation != generation || !o82_balance_adapts(settings)) {
++		ctx->spectral_generation = generation;
++		ctx->ambient_next_ms = 0;
 +		ctx->ambient_reference = 0;
++		ctx->spectral_until_ms = 0;
++		ctx->spectral_pending = 0;
++		ctx->spectral_only = false;
 +		ctx->ambient_filtered = 0;
++	}
++	if (!o82_balance_adapts(settings))
 +		goto apply;
++
++	/* Ramp ticks only advance the LUT. Avoid IIO acquisition and
++	 * firmware subscriptions at the transition frame rate.
++	 */
++	ms = ktime_to_ms(ktime_get_boottime());
++	if (settings == ctx->ambient_sample_settings && ms < ctx->ambient_next_ms)
++		goto retain;
++	if (!READ_ONCE(ambient_rgb)) {
++		if (ctx->spectral_only)
++			ctx->ambient_filtered = 0;
++		ctx->spectral_until_ms = 0;
++		ctx->spectral_pending = 0;
++		ctx->spectral_only = false;
 +	}
 +
 +	input = of_parse_phandle(dev->of_node, "xiaomi,ambient-color-input", 0);
 +	channel = input && of_device_is_compatible(input, "xiaomi,uke-o82-ambient-color-input") ?
 +		fwnode_iio_channel_get_by_name(of_fwnode_handle(input), "ambient-color") :
 +		ERR_PTR(-ENODEV);
-+	of_node_put(input);
 +	if (IS_ERR(channel)) {
 +		ret = PTR_ERR(channel);
 +	} else {
++		if (READ_ONCE(ambient_rgb))
++			ratio = o82_spectrum_read(input, &sequence);
 +		ret = iio_read_channel_raw(channel, &value);
 +		iio_channel_release(channel);
 +	}
++	of_node_put(input);
 +	if (generation != READ_ONCE(ctx->ambient_generation) ||
 +	    settings != READ_ONCE(o82_balance))
 +		goto next;
++	ms = ktime_to_ms(ktime_get_boottime());
 +	now = ktime_get_boottime_seconds();
++	ctx->ambient_sample_settings = settings;
++	ctx->ambient_next_ms = ms + (ratio || (ret >= 0 && value > 0) ?
++				    O82_AMBIENT_SAMPLE_MS : O82_AMBIENT_RETRY_MS);
 +	if (now - ctx->ambient_last_sample >= O82_AMBIENT_STALE_SECONDS) {
 +		/* Retire the previous environment, including its applied tint. */
 +		if ((ret < 0 || value <= 0) && ctx->ambient_reference &&
@@ -86215,23 +86445,56 @@ index 0000000000000000000000000000000000000000..df5cc5531dae236980e73056d8cc6dee
 +			dev_warn_ratelimited(dev, "O82 front color reading unavailable: %d\n",
 +					     ret < 0 ? ret : -ENODATA);
 +		ctx->ambient_reference = 0;
++		ctx->spectral_until_ms = 0;
++		ctx->spectral_pending = 0;
++		ctx->spectral_only = false;
 +		ctx->ambient_filtered = 0;
 +	}
 +	if (ret >= 0 && value > 0) {
-+		if (!ctx->ambient_reference)
-+			reference = value;
++		if (ctx->spectral_only)
++			ctx->spectral_pending = 0;
++		ctx->spectral_only = false;
 +		target = o82_ambient_target(value, ctx->ambient_reference);
-+		ctx->ambient_filtered += (target - ctx->ambient_filtered) * 2 / 5;
-+		if (abs(target) < O82_AMBIENT_STEP &&
-+		    abs(ctx->ambient_filtered) < O82_AMBIENT_STEP)
-+			ctx->ambient_filtered = 0;
-+		ctx->ambient_last_sample = now;
++		if (READ_ONCE(ambient_rgb)) {
++			target = o82_spectrum_target(ctx, target, ratio, sequence);
++			/* Bridge an isolated lux-only event. Do not learn that
++			 * event as white during an established warm response.
++			 */
++			if (!ratio && ms < ctx->spectral_until_ms)
++				goto retain;
++		}
++		if ((ratio && !o82_spectrum_shift(ratio)) ||
++		    (!ratio && !ctx->ambient_reference))
++			reference = value;
++	} else if (ret == -ENODATA && READ_ONCE(ambient_rgb)) {
++		if (!ratio) {
++			ctx->spectral_missing++;
++			ctx->spectral_pending = 0;
++			goto retain;
++		}
++		if (ctx->spectral_only && sequence == ctx->spectral_sequence)
++			goto retain;
++		target = o82_spectrum_fallback(ctx, ratio, sequence);
++	} else {
++		ctx->spectral_pending = 0;
++		goto retain;
 +	}
++	if (ratio)
++		ctx->spectral_until_ms = ms + 2 * O82_AMBIENT_SAMPLE_MS;
++	/* Suppress small fluctuations at the target, never truncate a fade. */
++	if (!target || abs(target - ctx->ambient_filtered) >= 80)
++		ctx->ambient_filtered = target;
++	ctx->ambient_last_sample = now;
++retain:
 +	shift = DIV_ROUND_CLOSEST(ctx->ambient_filtered *
 +				  (s32)o82_balance_percent(settings, O82_BALANCE_STRENGTH_SHIFT), 100);
 +apply:
-+	ret = o82_ambient_commit(ctx, connector, generation, settings, shift);
-+	/* Keep bypassing the step limiter until the old tint is gone. */
++	ret = o82_ambient_commit(ctx, connector, generation, settings, shift, &ramping);
++	ms = ktime_to_ms(ktime_get_boottime());
++	if (o82_balance_adapts(settings))
++		delay = ctx->ambient_next_ms > ms ? ctx->ambient_next_ms - ms : 1;
++	if (!ret && ramping)
++		delay = min_t(unsigned int, delay, O82_AMBIENT_RAMP_MS);
 +	if (reference && (!ret || ret == -EALREADY))
 +		ctx->ambient_reference = reference;
 +	if (ret && ret != -EAGAIN && ret != -EALREADY)
@@ -86245,7 +86508,8 @@ index 0000000000000000000000000000000000000000..df5cc5531dae236980e73056d8cc6dee
 +		    (settings != ctx->ambient_applied_settings &&
 +		     (ctx->ambient_correcting || o82_balance_percent(settings, 0) ||
 +		      o82_balance_percent(settings, O82_BALANCE_BLUE_SHIFT))))
-+			queue_delayed_work(system_freezable_wq, &ctx->ambient_work, delay);
++			queue_delayed_work(system_freezable_wq, &ctx->ambient_work,
++					   msecs_to_jiffies(delay));
 +	}
 +	mutex_unlock(&ctx->lock);
 +}
@@ -86266,7 +86530,7 @@ index 0000000000000000000000000000000000000000..df5cc5531dae236980e73056d8cc6dee
 +	WRITE_ONCE(ctx->ambient_on, true);
 +	scoped_guard(mutex, &o82_balance_lock)
 +		o82_balance_panel = ctx;
-+	queue_delayed_work(system_freezable_wq, &ctx->ambient_work, msecs_to_jiffies(1000));
++	queue_delayed_work(system_freezable_wq, &ctx->ambient_work, msecs_to_jiffies(250));
 +}
 +
 +static void o82_ambient_stop(struct o82_panel *ctx)
@@ -86483,10 +86747,10 @@ index 0000000000000000000000000000000000000000..d640f4ff3c4725346ec0759c6ec0cdd4
 +}
 diff --git a/drivers/gpu/drm/panel/panel-xiaomi-o82.c b/drivers/gpu/drm/panel/panel-xiaomi-o82.c
 new file mode 100644
-index 0000000000000000000000000000000000000000..ba9f94c3b8fd032687691a31ddb1fe14ed1b4e9d
+index 0000000000000000000000000000000000000000..fb067ba70cec0fe4c49a63d8f0ba916b9177dccf
 --- /dev/null
 +++ b/drivers/gpu/drm/panel/panel-xiaomi-o82.c
-@@ -0,0 +1,2203 @@
+@@ -0,0 +1,2210 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * Experimental Xiaomi Pad 7 O82 dual-DSI panel candidate for Linux 7.2.9/7.2.10.
@@ -86619,6 +86883,13 @@ index 0000000000000000000000000000000000000000..ba9f94c3b8fd032687691a31ddb1fe14
 +	struct mutex factory_icc_lock;
 +	struct o82_factory_icc factory_icc[O82_FACTORY_ICC_COUNT];
 +	unsigned int ambient_generation, ambient_reference;
++	unsigned int spectral_generation;
++	u64 ambient_next_ms, spectral_until_ms;
++	u32 ambient_sample_settings;
++	u32 spectral_sequence, spectral_fallback;
++	s32 spectral_pending;
++	bool spectral_only;
++	u32 spectral_valid, spectral_used, spectral_conflicts, spectral_missing;
 +	s32 ambient_filtered, ambient_applied;
 +	u32 ambient_applied_settings;
 +	u64 ambient_last_sample;
@@ -94749,7 +95020,7 @@ index 0000000000000000000000000000000000000000..2fac9e96587432fd3dff7b2651b26dea
 +#endif
 diff --git a/drivers/iio/common/uke-ssc/uke-ssc-heading-input.h b/drivers/iio/common/uke-ssc/uke-ssc-heading-input.h
 new file mode 100644
-index 0000000000000000000000000000000000000000..09b03b01dfc015eccca20df959a06d2317db5f89
+index 0000000000000000000000000000000000000000..0764ffc8c8abf6f54209b31b43b6274388d090b9
 --- /dev/null
 +++ b/drivers/iio/common/uke-ssc/uke-ssc-heading-input.h
 @@ -0,0 +1,146 @@
@@ -94796,7 +95067,7 @@ index 0000000000000000000000000000000000000000..09b03b01dfc015eccca20df959a06d23
 +	mutex_lock(&c->control);
 +	ret = ssc_stream_get(s, SSC_STREAM_HEADING_DIRECT);
 +	if (!ret) {
-+		ret = ssc_wait_sample(s, q, NULL);
++		ret = ssc_wait_sample(s, q, NULL, false);
 +		if (!ret)
 +			ret = uke_ssc_heading_microdegrees(q, &heading);
 +		stop_ret = ssc_stream_put(s, SSC_STREAM_HEADING_DIRECT);
@@ -94972,10 +95243,10 @@ index 0000000000000000000000000000000000000000..121c14fb3bd30022bc4179197d5b3328
 +#endif
 diff --git a/drivers/iio/common/uke-ssc/uke-ssc-iio.c b/drivers/iio/common/uke-ssc/uke-ssc-iio.c
 new file mode 100644
-index 0000000000000000000000000000000000000000..1810af92f2ff3c4b2b0d591a99eee251ad66ab6f
+index 0000000000000000000000000000000000000000..d1f8d6db9f5aceb2a68ae004d9d6eb2b84bdea7c
 --- /dev/null
 +++ b/drivers/iio/common/uke-ssc/uke-ssc-iio.c
-@@ -0,0 +1,4231 @@
+@@ -0,0 +1,4340 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/* Uke firmware-owned SSC sensors. No AP bus probing or calibration writes.
 + * QMI transaction dispatch follows Linux 7.3.1 qmi_interface.c:
@@ -95023,6 +95294,7 @@ index 0000000000000000000000000000000000000000..1810af92f2ff3c4b2b0d591a99eee251
 +
 +#define SSC_SERVICE 400
 +#define SSC_TIMEOUT msecs_to_jiffies(5000)
++#define SSC_SNAPSHOT_WAIT msecs_to_jiffies(250)
 +#define SSC_COLOR_ZERO_GRACE msecs_to_jiffies(500)
 +#define SSC_QMI_REQUEST 0x20
 +#define SSC_QMI_REPORT_SMALL 0x21
@@ -95319,6 +95591,12 @@ index 0000000000000000000000000000000000000000..1810af92f2ff3c4b2b0d591a99eee251
 +	struct ssc_dual_light dual;
 +	/* Protected by state, like the admitted samples. */
 +	struct ssc_accel_batch accel_batch;
++	/* Freeze one optical event across separate IIO channel reads. */
++	struct {
++		u64 generation, revision, captured;
++		int channel[4];
++	} spectrum;
++	u64 front_received;
 +	unsigned int endpoint_count;
 +	u64 generation, client_generation;
 +	u64 client_id;
@@ -95879,6 +96157,10 @@ index 0000000000000000000000000000000000000000..1810af92f2ff3c4b2b0d591a99eee251
 +	s->ticks = ticks;
 +	memset(s->sample, 0, sizeof(s->sample));
 +	memcpy(s->sample, value, ssc_sample_channels(s->description) * sizeof(*value));
++	if (s == &s->controller->sensor[SSC_FRONT_LIGHT]) {
++		memcpy(&s->sample[1], &value[1], 3 * sizeof(*value));
++		s->controller->front_received = ktime_get_boottime_ns();
++	}
 +	s->sample_sequence++;
 +	if (s->description->kind >= SSC_STEPS && s->description->kind <= SSC_SCREEN_DOWN)
 +		uke_fw_sensor(s->description->name, value[0]);
@@ -95889,7 +96171,7 @@ index 0000000000000000000000000000000000000000..1810af92f2ff3c4b2b0d591a99eee251
 +	if (push) {
 +		s64 scan[SSC_SCAN_MAX] = {};
 +
-+		memcpy(scan, s->sample, sizeof(s->sample));
++		memcpy(scan, s->sample, ssc_sample_channels(s->description) * sizeof(*scan));
 +		if (iio_push_to_buffers_with_ts(s->iio, scan, sizeof(scan), timestamp))
 +			s->stats.raw_drops++;
 +	}
@@ -96277,9 +96559,7 @@ index 0000000000000000000000000000000000000000..1810af92f2ff3c4b2b0d591a99eee251
 +	}
 +	if (event->message != 1025)
 +		return -ENOMSG;
-+	/* These identified Uke ALS endpoints also report six fields.
-+	 * Publish only the first lux field; other channels retain unknown units.
-+	 */
++	/* Both optical endpoints retain the original scalar lux scan. */
 +	if (d->kind == SSC_LIGHT &&
 +	    ((!strcmp(d->datatype, "ambient_light") &&
 +	      !strcmp(s->attributes.name, "stk_stk3bcx")) ||
@@ -96309,6 +96589,21 @@ index 0000000000000000000000000000000000000000..1810af92f2ff3c4b2b0d591a99eee251
 +		     c->pending_command == UKE_SSC_ON_CHANGE)))
 +			s->color_zero = true;
 +		return -EAGAIN;
++	}
++	/* Optional STK3BCx components have no calibrated physical scale.
++	 * Missing color must never invalidate an otherwise usable lux scan.
++	 */
++	if (s == &s->controller->sensor[SSC_FRONT_LIGHT] &&
++	    sample.count == 6 && sample.status == 3 &&
++	    !strcmp(s->attributes.name, "stk_stk3bcx")) {
++		s64 rgb[3];
++
++		for (i = 0; i < ARRAY_SIZE(rgb); i++)
++			if (uke_ssc_fixed(sample.value[3 + i], 1000, &rgb[i]) ||
++			    rgb[i] <= 0 || rgb[i] > INT_MAX)
++				break;
++		if (i == ARRAY_SIZE(rgb))
++			memcpy(value + 1, rgb, sizeof(rgb));
 +	}
 +	for (i = 0; i < ssc_sample_channels(d); i++) {
 +		ret = uke_ssc_fixed(sample.value[i], d->multiplier, &value[i]);
@@ -97352,11 +97647,11 @@ index 0000000000000000000000000000000000000000..1810af92f2ff3c4b2b0d591a99eee251
 + * Only the first-sample wait may run outside the QMI transaction lock.
 + */
 +static int ssc_wait_sample(struct ssc_sensor *s, s64 sample[SSC_SAMPLE_MAX],
-+			   struct ssc_sample_identity *identity)
++			   struct ssc_sample_identity *identity, bool snapshot)
 +{
 +	struct ssc_controller *c = s->controller;
 +	unsigned long flags;
-+	unsigned long deadline = jiffies + SSC_TIMEOUT;
++	unsigned long deadline = jiffies + (snapshot ? SSC_SNAPSHOT_WAIT : SSC_TIMEOUT);
 +	bool color = s->description->kind == SSC_COLOR_TEMPERATURE;
 +	bool check_color = color;
 +	bool saw_color_zero = false;
@@ -97370,7 +97665,12 @@ index 0000000000000000000000000000000000000000..1810af92f2ff3c4b2b0d591a99eee251
 +		unsigned long now = jiffies, left = deadline - now;
 +
 +		if (time_after_eq(now, deadline)) {
-+			ret = color && (s->color_zero || saw_color_zero) ? -ENODATA : -ETIMEDOUT;
++			if (snapshot)
++				ret = -EAGAIN;
++			else if (color && (s->color_zero || saw_color_zero))
++				ret = -ENODATA;
++			else
++				ret = -ETIMEDOUT;
 +			break;
 +		}
 +		spin_unlock_irqrestore(&c->state, flags);
@@ -97481,7 +97781,7 @@ index 0000000000000000000000000000000000000000..1810af92f2ff3c4b2b0d591a99eee251
 +	}
 +	ret = ssc_stream_get(s, SSC_STREAM_DIRECT);
 +	if (!ret) {
-+		ret = ssc_wait_sample(s, value, &identity);
++		ret = ssc_wait_sample(s, value, &identity, false);
 +		stop_ret = ssc_stream_put(s, SSC_STREAM_DIRECT);
 +		if (!ret)
 +			ret = stop_ret;
@@ -97563,6 +97863,64 @@ index 0000000000000000000000000000000000000000..1810af92f2ff3c4b2b0d591a99eee251
 +	return ret;
 +}
 +
++static int ssc_read_spectrum(struct iio_dev *iio, unsigned int axis, int *val)
++{
++	struct ssc_sensor *s = *(struct ssc_sensor **)iio_priv(iio);
++	struct ssc_controller *c = s->controller;
++	struct ssc_sample_identity id = {};
++	s64 sample[SSC_SAMPLE_MAX];
++	u64 now;
++	int ret, stop;
++
++	if (s != &c->sensor[SSC_FRONT_LIGHT] || axis > 3)
++		return -EINVAL;
++	/* A running ALS consumer owns the stream. Never restart it or
++	 * change its rate for color. Only an idle sensor needs a request.
++	 */
++	guard(mutex)(&c->control);
++	scoped_guard(spinlock_irqsave, &c->state) {
++		if (!ssc_current(c) || !s->ready || (s->stream_active && s->error) ||
++		    s->need_stop ||
++		    s->buffer_fault || (c->dual.lid_known && c->dual.lid_closed))
++			return -ENODATA;
++		now = ktime_get_boottime_ns();
++		if (!s->error && !c->dual.front_needs_fresh && c->spectrum.captured &&
++		    c->spectrum.generation == c->generation &&
++		    c->spectrum.revision == s->revision &&
++		    now - c->spectrum.captured < NSEC_PER_SEC / 4) {
++			*val = c->spectrum.channel[axis];
++			return IIO_VAL_INT;
++		}
++	}
++	ret = ssc_stream_get(s, SSC_STREAM_DIRECT);
++	if (ret)
++		return ret;
++	ret = ssc_wait_sample(s, sample, &id, true);
++	stop = ssc_stream_put(s, SSC_STREAM_DIRECT);
++	if (ret || stop)
++		return ret ?: stop;
++
++	guard(spinlock_irqsave)(&c->state);
++	now = ktime_get_boottime_ns();
++	if (!ssc_current(c) || !s->ready || s->error || s->need_stop ||
++	    s->buffer_fault || (c->dual.lid_known && c->dual.lid_closed) ||
++	    id.generation != c->generation || id.revision != s->revision ||
++	    id.sequence != s->sample_sequence ||
++	    (c->dual.front_needs_fresh && id.sequence <= c->dual.front_floor_sequence) ||
++	    now - c->front_received >= 12ULL * NSEC_PER_SEC ||
++	    sample[0] <= 0 || !sample[1] || !sample[2] || !sample[3])
++		return -ENODATA;
++	c->spectrum.generation = id.generation;
++	c->spectrum.revision = id.revision;
++	c->spectrum.captured = now;
++	c->spectrum.channel[0] = sample[1];
++	c->spectrum.channel[1] = sample[2];
++	c->spectrum.channel[2] = sample[3];
++	c->spectrum.channel[3] = id.sequence & INT_MAX;
++	*val = c->spectrum.channel[axis];
++	return IIO_VAL_INT;
++}
++
 +static int ssc_read_raw(struct iio_dev *iio, const struct iio_chan_spec *channel,
 +			int *val, int *val2, long mask)
 +{
@@ -97570,6 +97928,9 @@ index 0000000000000000000000000000000000000000..1810af92f2ff3c4b2b0d591a99eee251
 +	s64 sample[SSC_SAMPLE_MAX];
 +	int ret;
 +
++	if (s == &s->controller->sensor[SSC_FRONT_LIGHT] && channel->address &&
++	    mask == IIO_CHAN_INFO_RAW)
++		return ssc_read_spectrum(iio, channel->address - 1, val);
 +	if (mask == IIO_CHAN_INFO_SAMP_FREQ && s->description->kind == SSC_GYRO)
 +		return ssc_read_gyro_rate(s, val, val2);
 +
@@ -97681,7 +98042,8 @@ index 0000000000000000000000000000000000000000..1810af92f2ff3c4b2b0d591a99eee251
 +		    s->ticks && s->registered && s->sample_sequence == sequence) {
 +			s64 scan[SSC_SCAN_MAX] = {};
 +
-+			memcpy(scan, s->sample, sizeof(s->sample));
++			memcpy(scan, s->sample,
++			       ssc_sample_channels(s->description) * sizeof(*scan));
 +			if (iio_push_to_buffers_with_ts(iio, scan, sizeof(scan), iio_get_time_ns(iio)))
 +				s->stats.raw_drops++;
 +		}
@@ -98350,6 +98712,23 @@ index 0000000000000000000000000000000000000000..1810af92f2ff3c4b2b0d591a99eee251
 +		return 0;
 +	}
 +	iio->num_channels = count + 1;
++	if (s == &c->sensor[SSC_FRONT_LIGHT]) {
++		static const enum iio_modifier component[] = {
++			IIO_MOD_LIGHT_RED, IIO_MOD_LIGHT_GREEN, IIO_MOD_LIGHT_BLUE,
++		};
++
++		for (i = 0; i < ARRAY_SIZE(component); i++)
++			s->channel[2 + i] = (struct iio_chan_spec) {
++				.type = IIO_INTENSITY, .modified = 1, .channel2 = component[i],
++				.address = 1 + i, .scan_index = -1,
++				.info_mask_separate = BIT(IIO_CHAN_INFO_RAW),
++			};
++		s->channel[5] = (struct iio_chan_spec) {
++			.type = IIO_COUNT, .address = 4, .scan_index = -1,
++			.info_mask_separate = BIT(IIO_CHAN_INFO_RAW),
++		};
++		iio->num_channels = 6;
++	}
 +	if (s->description->kind == SSC_FLICKER) {
 +		ret = ssc_allocate_flicker_channels(c, s);
 +		if (ret)
@@ -99139,7 +99518,8 @@ index 0000000000000000000000000000000000000000..1810af92f2ff3c4b2b0d591a99eee251
 +					continue;
 +				/* A static boot-time child of the controller. */
 +				c->sensor[i].node = child;
-+			} else if (ssc_descriptions[i].kind == SSC_FLICKER) {
++			} else if (i == SSC_FRONT_LIGHT ||
++				   ssc_descriptions[i].kind == SSC_FLICKER) {
 +				c->sensor[i].node = child;
 +			}
 +			c->sensor[i].declared = true;
@@ -100139,7 +100519,7 @@ index 0000000000000000000000000000000000000000..0ab4998af1cf4d150e4d45ced58c1292
 +#endif
 diff --git a/drivers/iio/common/uke-ssc/uke-ssc-proximity-input.h b/drivers/iio/common/uke-ssc/uke-ssc-proximity-input.h
 new file mode 100644
-index 0000000000000000000000000000000000000000..c14b9e846fa17ce19ea7d047758ca1a98b5eeb70
+index 0000000000000000000000000000000000000000..a5393d05fc1b2fae77714968b97268408a7ec101
 --- /dev/null
 +++ b/drivers/iio/common/uke-ssc/uke-ssc-proximity-input.h
 @@ -0,0 +1,170 @@
@@ -100180,7 +100560,7 @@ index 0000000000000000000000000000000000000000..c14b9e846fa17ce19ea7d047758ca1a9
 +	if (ret)
 +		goto out;
 +	/* Publish the initial switch value only after admitting a current sample. */
-+	ret = ssc_wait_sample(s, sample, NULL);
++	ret = ssc_wait_sample(s, sample, NULL, false);
 +	spin_lock_irqsave(&c->state, flags);
 +	if (!ret) {
 +		if (s->input != input)
