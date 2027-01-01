@@ -101249,10 +101249,10 @@ index 0000000000000000000000000000000000000000..0508755be74e601753c056371cb78333
 +nt36532-uke-touch-$(CONFIG_RUST) += uke_stylus.o uke_edge.o uke_quiet.o
 diff --git a/drivers/input/touchscreen/nt36532-uke/nt36532-uke-matrix.c b/drivers/input/touchscreen/nt36532-uke/nt36532-uke-matrix.c
 new file mode 100644
-index 0000000000000000000000000000000000000000..fc20229cf0623f3562774cad957d63d8ab146433
+index 0000000000000000000000000000000000000000..74b0f44c7b6aae7e0e391a690726ae327a2d9605
 --- /dev/null
 +++ b/drivers/input/touchscreen/nt36532-uke/nt36532-uke-matrix.c
-@@ -0,0 +1,342 @@
+@@ -0,0 +1,400 @@
 +// SPDX-License-Identifier: GPL-2.0-or-later
 +/* Integer matrix processing for Uke THP frames with supplier-selected DT maps.
 + * Uses a live startup baseline, local ascent and weighted electrode positions.
@@ -101267,13 +101267,13 @@ index 0000000000000000000000000000000000000000..fc20229cf0623f3562774cad957d63d8
 +#include "nt36532-uke-matrix.h"
 +
 +#define NVT_NOISE 40
++#define NVT_WAKE_FRAMES 4
 +#define NVT_WET_NODE_FLOOR 100
 +#define NVT_WET_NEIGHBOR_DROP 500
 +#define NVT_WET_DENSE_EDGES 80
 +#define NVT_WET_CONFIRM_FRAMES 6
 +#define NVT_WET_HOLD_FRAMES 300
 +#define NVT_MAX_BLOB_NODES 80
-+#define NVT_QUIET_FRAMES 64
 +
 +#ifdef CONFIG_RUST
 +extern bool nvt_uke_quiet_adapt(const u8 *data, const s32 *reference,
@@ -101291,6 +101291,9 @@ index 0000000000000000000000000000000000000000..fc20229cf0623f3562774cad957d63d8
 +	m->quiet = 0;
 +#ifdef CONFIG_RUST
 +	m->reference_in_delta = false;
++	m->pen_guard = false;
++	m->wake_check = false;
++	m->shift_frames = 0;
 +#endif
 +	m->wet = (struct nvt_uke_wet_state){};
 +}
@@ -101396,6 +101399,24 @@ index 0000000000000000000000000000000000000000..fc20229cf0623f3562774cad957d63d8
 +	return (u16)value;
 +}
 +
++#ifdef CONFIG_RUST
++static void nvt_recover_shift(struct nvt_uke_matrix *m, int top, u8 frames)
++{
++	unsigned int i;
++
++	if (m->pen_guard || m->wet.hold_frames || m->wet.dense_frames ||
++	    top >= NVT_UKE_PEAK_DOWN ||
++	    !nvt_uke_common_shift(m->delta, NVT_UKE_NODES, NVT_NOISE, NVT_UKE_PEAK_DOWN))
++		return;
++	if (++frames < NVT_QUIET_FRAMES) {
++		m->shift_frames = frames;
++		return;
++	}
++	for (i = 0; i < NVT_UKE_NODES; i++)
++		m->reference[i] += NVT_NOISE * NVT_UKE_CALIBRATION_FRAMES;
++}
++#endif
++
 +int nvt_uke_matrix_process(struct nvt_uke_matrix *m,
 +	const struct nvt_uke_frame *frame, u16 max_x, u16 max_y,
 +	struct nvt_uke_contacts *contacts)
@@ -101412,6 +101433,7 @@ index 0000000000000000000000000000000000000000..fc20229cf0623f3562774cad957d63d8
 +	bool reject_impulses = false;
 +#ifdef CONFIG_RUST
 +	bool filtered = false;
++	u8 shift_frames;
 +#endif
 +	u16 skip = 0;
 +
@@ -101427,6 +101449,36 @@ index 0000000000000000000000000000000000000000..fc20229cf0623f3562774cad957d63d8
 +		if (m->rows[node] > max_y ||
 +		    (node && m->rows[node] <= m->rows[node - 1]))
 +			return -EINVAL;
++#ifdef CONFIG_RUST
++	/* Keep a quiet reference in the unused buffer during calibration.
++	 * Reject the shortcut on a gap or a single non-quiet electrode.
++	 * The normal sum still includes every frame if validation fails.
++	 */
++	if ((m->samples && (u16)(frame->counter - m->last_scan) != 1) ||
++	    m->pen_guard || m->wet.hold_frames || m->wet.dense_frames) {
++		m->wake_check = false;
++		m->shift_frames = 0;
++	}
++	m->last_scan = frame->counter;
++	if (m->wake_check) {
++		for (node = 0; node < NVT_UKE_NODES; node++) {
++			value = (s16)get_unaligned_le16(frame->matrix_le + node * 2);
++			value -= m->delta[node] / NVT_UKE_CALIBRATION_FRAMES;
++			if (value <= -NVT_NOISE || value >= NVT_NOISE) {
++				m->wake_check = false;
++				break;
++			}
++		}
++		if (m->wake_check && m->samples + 1 == NVT_WAKE_FRAMES) {
++			memcpy(m->reference, m->delta, sizeof(m->reference));
++			m->wake_check = false;
++			m->samples = NVT_UKE_CALIBRATION_FRAMES;
++			return 0;
++		}
++	}
++	shift_frames = m->shift_frames;
++	m->shift_frames = 0;
++#endif
 +	if (m->samples < NVT_UKE_CALIBRATION_FRAMES) {
 +		for (node = 0; node < NVT_UKE_NODES; node++)
 +			m->reference[node] += (s16)get_unaligned_le16(frame->matrix_le + node * 2);
@@ -101534,6 +101586,12 @@ index 0000000000000000000000000000000000000000..fc20229cf0623f3562774cad957d63d8
 +					count = 0;
 +					goto collect_peaks;
 +				}
++				/* An overfull frame normally skips adaptation. Only
++				 * remove a common noise floor after a sustained run
++				 * without any possible down peak. Never learn a shape.
++				 */
++				if (!filtered)
++					nvt_recover_shift(m, top, shift_frames);
 +#endif
 +				/* Never truncate an overfull set of remaining peaks. */
 +				m->quiet = 0;
@@ -101597,10 +101655,10 @@ index 0000000000000000000000000000000000000000..fc20229cf0623f3562774cad957d63d8
 +}
 diff --git a/drivers/input/touchscreen/nt36532-uke/nt36532-uke-matrix.h b/drivers/input/touchscreen/nt36532-uke/nt36532-uke-matrix.h
 new file mode 100644
-index 0000000000000000000000000000000000000000..fe9c9516c80bc0fc974ea5964723adf5a1e36b01
+index 0000000000000000000000000000000000000000..4726f98892b2517cc0d3c387b018646e4689486e
 --- /dev/null
 +++ b/drivers/input/touchscreen/nt36532-uke/nt36532-uke-matrix.h
-@@ -0,0 +1,40 @@
+@@ -0,0 +1,47 @@
 +/* SPDX-License-Identifier: GPL-2.0-or-later */
 +#ifndef NT36532_UKE_MATRIX_H
 +#define NT36532_UKE_MATRIX_H
@@ -101610,6 +101668,7 @@ index 0000000000000000000000000000000000000000..fe9c9516c80bc0fc974ea5964723adf5
 +#define NVT_UKE_ROWS 40
 +#define NVT_UKE_COLUMNS 60
 +#define NVT_UKE_CALIBRATION_FRAMES 32
++#define NVT_QUIET_FRAMES 64
 +/* Raw Uke multifinger peaks are weaker than the vendor processed-signal scale. */
 +#define NVT_UKE_PEAK_DOWN 100
 +#define NVT_UKE_PEAK_UP 70
@@ -101630,9 +101689,15 @@ index 0000000000000000000000000000000000000000..fe9c9516c80bc0fc974ea5964723adf5
 +	bool wet_filter_enabled;
 +	bool edge_palm_filter;
 +#ifdef CONFIG_RUST
-+	bool reference_in_delta;
++	bool reference_in_delta, pen_guard, wake_check;
++	u16 last_scan;
++	u8 shift_frames;
 +#endif
 +};
++
++#ifdef CONFIG_RUST
++bool nvt_uke_common_shift(const s32 *delta, size_t nodes, s32 floor, s32 down);
++#endif
 +
 +void nvt_uke_matrix_reset(struct nvt_uke_matrix *matrix);
 +void nvt_uke_matrix_set_wet_filter(struct nvt_uke_matrix *matrix, bool enabled);
@@ -102283,10 +102348,10 @@ index 0000000000000000000000000000000000000000..b1c586357de3557468617c2e46973b29
 +#endif
 diff --git a/drivers/input/touchscreen/nt36532-uke/nt36532-uke-spi.c b/drivers/input/touchscreen/nt36532-uke/nt36532-uke-spi.c
 new file mode 100644
-index 0000000000000000000000000000000000000000..bacad1f07f6af2ee6ce903bc26bc75172ae1a3d7
+index 0000000000000000000000000000000000000000..1456391c46ff90a61e74c448366f22d7e47f0b3f
 --- /dev/null
 +++ b/drivers/input/touchscreen/nt36532-uke/nt36532-uke-spi.c
-@@ -0,0 +1,2009 @@
+@@ -0,0 +1,2035 @@
 +// SPDX-License-Identifier: GPL-2.0-or-later
 +/* Uke native multitouch input.
 + * Uke firmware, SPI, panel lifetime and gesture contracts remain board-specific.
@@ -102389,6 +102454,7 @@ index 0000000000000000000000000000000000000000..bacad1f07f6af2ee6ce903bc26bc7517
 +	struct work_struct charger_work;
 +	struct delayed_work poll_work;
 +	struct nvt_uke_matrix matrix;
++	bool wake_saved;
 +	/* ctrl changes state; workers never acquire it or a panel lock. */
 +	struct mutex ctrl, io_lock, irq_lock;
 +	spinlock_t state_lock;
@@ -102795,6 +102861,10 @@ index 0000000000000000000000000000000000000000..bacad1f07f6af2ee6ce903bc26bc7517
 +	if (!ret)
 +		ret = nvt_uke_matrix_process(&t->matrix, frame,
 +					    t->prop.max_x, t->prop.max_y, &contacts);
++#ifdef CONFIG_RUST
++	if (!ret)
++		t->matrix.pen_guard = false;
++#endif
 +	if (ret) {
 +		t->candidate_valid = false;
 +		t->game_samples = 0;
@@ -102815,7 +102885,7 @@ index 0000000000000000000000000000000000000000..bacad1f07f6af2ee6ce903bc26bc7517
 +			starting |= (u16)(1U << count);
 +		touchscreen_set_mt_pos(&positions[count++], &t->prop, contacts.x[i], contacts.y[i]);
 +	}
-+	/* A firmware restart also needs 32 independent scans before a
++	/* Full calibration needs 32 independent scans before a
 +	 * first contact can reach the compositor. Use only intervals
 +	 * within this calibration. Stop on the last sample, even if
 +	 * the panel stays slow. The panel worker requires active VRR.
@@ -103096,6 +103166,18 @@ index 0000000000000000000000000000000000000000..bacad1f07f6af2ee6ce903bc26bc7517
 +	cancel_work_sync(&t->boot_work);
 +	cancel_work_sync(&t->charger_work);
 +	mutex_lock(&t->io_lock);
++#ifdef CONFIG_RUST
++	if (t->booted && t->firmware_ready && !t->idle_reset && !READ_ONCE(t->fault) &&
++	    !t->candidate_valid && !t->contacts_active && !t->pen_active && !t->matrix.pen_guard &&
++	    !t->matrix.wet.hold_frames && !t->matrix.wet.dense_frames &&
++	    t->matrix.quiet == NVT_QUIET_FRAMES) {
++		if (!t->matrix.reference_in_delta)
++			memcpy(t->matrix.delta, t->matrix.reference, sizeof(t->matrix.delta));
++		t->wake_saved = true;
++	} else if (t->booted || t->idle_reset || READ_ONCE(t->fault)) {
++		t->wake_saved = false;
++	}
++#endif
 +	nvt_release_contacts(t);
 +	t->booted = false;
 +	spin_lock_irqsave(&t->state_lock, flags);
@@ -103186,6 +103268,10 @@ index 0000000000000000000000000000000000000000..bacad1f07f6af2ee6ce903bc26bc7517
 +	t->firmware_ready = false;
 +	nvt_release_contacts(t);
 +	nvt_uke_matrix_reset(&t->matrix);
++#ifdef CONFIG_RUST
++	t->matrix.wake_check = t->wake_saved && !t->idle_reset;
++	t->wake_saved = false;
++#endif
 +	t->frame_counter_valid = false;
 +	t->scan_page_valid = false;
 +	t->scan_page_blocked = false;
@@ -103287,6 +103373,11 @@ index 0000000000000000000000000000000000000000..bacad1f07f6af2ee6ce903bc26bc7517
 +	input_sync(t->pen_input);
 +	uke_mobile_event(UKE_M_PEN, true);
 +	t->pen_active = true;
++#ifdef CONFIG_RUST
++	t->matrix.pen_guard = true;
++	t->matrix.wake_check = false;
++	t->matrix.shift_frames = 0;
++#endif
 +	return true;
 +}
 +
@@ -104461,10 +104552,10 @@ index 0000000000000000000000000000000000000000..cfb2b11a4fbb749eb96bf1bd4f72d526
 +}
 diff --git a/drivers/input/touchscreen/nt36532-uke/uke_quiet.rs b/drivers/input/touchscreen/nt36532-uke/uke_quiet.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..e3c7330073d5ba86310f3b2d71c33d4083ebecfd
+index 0000000000000000000000000000000000000000..3b6e8a856be8577daf3dd5f1f1d7ca971861f687
 --- /dev/null
 +++ b/drivers/input/touchscreen/nt36532-uke/uke_quiet.rs
-@@ -0,0 +1,58 @@
+@@ -0,0 +1,75 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +//! Single-pass adaptation after a sustained quiet interval on the Uke panel.
 +#![cfg_attr(not(CONFIG_RUST), no_std)]
@@ -104522,6 +104613,23 @@ index 0000000000000000000000000000000000000000..e3c7330073d5ba86310f3b2d71c33d40
 +        }
 +    }
 +    true
++}
++
++// SAFETY: the caller holds io_lock and provides a complete, stable delta
++// matrix. A single quiet electrode or a potential contact vetoes recovery.
++#[no_mangle]
++unsafe extern "C" fn nvt_uke_common_shift(
++    delta: *const i32,
++    nodes: usize,
++    floor: i32,
++    down: i32,
++) -> bool {
++    if nodes != NODES || delta.is_null() {
++        return false;
++    }
++    // SAFETY: the caller owns NODES initialized, aligned i32 entries.
++    let values = unsafe { &*delta.cast::<[i32; NODES]>() };
++    values.iter().all(|&v| (floor..down).contains(&v))
 +}
 diff --git a/drivers/input/touchscreen/nt36532-uke/uke_stylus.rs b/drivers/input/touchscreen/nt36532-uke/uke_stylus.rs
 new file mode 100644
