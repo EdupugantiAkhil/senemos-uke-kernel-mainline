@@ -46,6 +46,7 @@ $(host_tools):
 		mv -f -- "$$output" "$@"
 
 validate: host-tools
+	bash tests/contracts/patch-layer.sh
 	bash tests/contracts/check-source-layout.sh
 	bash tests/contracts/android-mainline-review.sh
 	bash tests/contracts/image-config.sh

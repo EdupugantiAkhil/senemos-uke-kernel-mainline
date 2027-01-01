@@ -418,7 +418,7 @@ fn camera_flash_config(args: &[OsString]) -> Result<()> {
 }
 
 fn with_layer(args: &[OsString]) -> Result<()> {
-    let (layer, args) = if let [option, name, args @ ..] = args {
+    let (layer, args) = if let [option, name, rest @ ..] = args {
         if option == "--profile" {
             let whitespace = "--whitespace=error";
             let layer = match name.to_str() {
@@ -456,7 +456,7 @@ fn with_layer(args: &[OsString]) -> Result<()> {
                 },
                 _ => return Err(Failure::explain(1, "Unknown patch layer profile")),
             };
-            (layer, args)
+            (layer, rest)
         } else {
             (STANDARD, args)
         }
