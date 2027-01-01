@@ -275,6 +275,107 @@ static void exercise_sequences(void)
 	}
 }
 
+static void scan(void)
+{
+	frame.counter++;
+	assert(!nvt_uke_matrix_process(&got, &frame, 6000, 4000, &output));
+}
+
+static void wake_replay(void)
+{
+	memset(&got, 0, sizeof(got));
+	prepare();
+	frame.matrix_le = packet;
+	frame.scan_mode = 4;
+	got.samples = NVT_UKE_CALIBRATION_FRAMES;
+	for (unsigned int i = 0; i < NVT_UKE_NODES; i++)
+		put(i, 42);
+	for (unsigned int i = 121; i < 175; i += 4)
+		put(i, 96);
+	for (unsigned int i = 0; i < NVT_QUIET_FRAMES - 1; i++)
+		scan();
+	assert(got.reference[0] == 0);
+	frame.counter++;
+	scan();
+	assert(got.shift_frames == 1);
+	put(0, 39);
+	scan();
+	assert(!got.shift_frames);
+	put(0, 100);
+	scan();
+	assert(!got.shift_frames);
+	put(0, 42);
+	got.pen_guard = true;
+	scan();
+	assert(!got.shift_frames);
+	got.pen_guard = false;
+	got.wet.hold_frames = 2;
+	scan();
+	assert(!got.shift_frames);
+	got.wet.hold_frames = 0;
+	for (unsigned int i = 0; i < NVT_QUIET_FRAMES; i++)
+		scan();
+	put(1850, 200);
+	put(1851, 160);
+	scan();
+	assert(output.active == 1);
+}
+static void wake_validation(void)
+{
+	for (unsigned int trial = 0; trial < 1000; trial++) {
+		memset(&got, 0, sizeof(got));
+		prepare();
+		for (unsigned int i = 0; i < NVT_UKE_NODES; i++) {
+			got.delta[i] = 10000 * 32;
+			put(i, 10000);
+		}
+		nvt_uke_matrix_reset(&got);
+		got.wake_check = true;
+		frame.counter = 65533;
+		for (unsigned int i = 0; i < 4; i++) {
+			if (i == trial % 4) {
+				switch (trial % 5) {
+				case 1:
+					put(NVT_UKE_NODES - 1, 10150);
+					break;
+				case 2:
+					put(0, 9960);
+					break;
+				case 3:
+					got.pen_guard = true;
+					break;
+				case 4:
+					if (i)
+						frame.counter++;
+					else
+						got.wet.hold_frames = 2;
+					break;
+				}
+			}
+			scan();
+			got.pen_guard = false;
+			put(0, 10000);
+			put(NVT_UKE_NODES - 1, 10000);
+		}
+		assert(!got.wake_check);
+		if (!(trial % 5)) {
+			assert(got.samples == 32 && got.reference[0] == 320000);
+			put(1250, 10150);
+			put(1251, 10120);
+			scan();
+			assert(output.active == 1);
+		} else {
+			assert(got.samples == 4);
+			for (unsigned int i = 4; i < 32; i++)
+				scan();
+			assert(got.reference[0] == 320000 - (trial % 5 == 2 ? 40 : 0));
+			assert(got.reference[NVT_UKE_NODES - 1] ==
+			       320000 + (trial % 5 == 1 ? 150 : 0));
+		}
+	}
+	puts("1000 synthetic wake sequences, 200 accepted and 800 full calibrations");
+}
+
 int main(void)
 {
 	prepare();
@@ -288,6 +389,8 @@ int main(void)
 	exercise_span();
 	exercise_extremes();
 	exercise_sequences();
+	wake_replay();
+	wake_validation();
 	assert(contacts && swapped && dense && holds);
 	printf("%u frames, %u alternate, %u contacts, %u dense, %u held wet filter\n",
 	       runs, swapped, contacts, dense, holds);
