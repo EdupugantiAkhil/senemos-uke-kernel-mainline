@@ -17,7 +17,13 @@ Above 75% the session requests the highest OPP, until the share falls below 38%.
 The request is applied once for all sessions and expires after 300 ms without new inputs.
 Sessions with a deeper queue, encoders, other platforms and the UHD rule are unchanged.
 
+`patches/02-*.patch` limits the CPU wake-up latency to 100 us while that share is high.
+A serial client sleeps and wakes at least twice per picture, and the deep idle states take 1150 to 1850 us to leave. WFI stays allowed.
+Every input renews the limit, and it is dropped 300 ms after the last one.
+
 ## Results
+
+The first tables were measured with patch 01 only.
 
 Source: the input files match the cumulative patch for Linux 7.4. Linux 7.4.0-73 differs only in `iris_vdec.c`; the patch applies there with offsets.
 
@@ -54,10 +60,23 @@ Clock during steady playback of the VP9 clips:
 
 Decoded VP9 pictures at 1080p, 1440p and 2160p have the same MD5 before and after. No Iris kernel message appeared.
 
+Both patches, power-saver profile, VP9 1920x1080 at 60 fps in Chrome. A direct capture path for the VA driver is proposed separately in uke-linux-hardware-support:
+
+| Driver | Frames/s at 4x, clip |
+|---|---|
+| packaged VA driver, patch 01 | 178 |
+| direct capture, patch 01 | 203 |
+| direct capture, patches 01 and 02 | 217 to 219 (3 runs) |
+
+The latency limit was 100 us during decode-limited playback and absent at 1x and 2x and after playback ended.
+
+Interactive YouTube playback at 1080p and 3.5x in the power-saver profile, with both patches and the direct capture path, also ran without stalls.
+
 ## Limits
 
 - 1440p at 3x still stalls. Chrome decodes one picture at a time, and pauses when any decoder falls behind.
 - At 1440p and 1.5x the decode load is close to both thresholds, so the clock changes a few times per second.
-- Power consumption, long playback, 10-bit video, suspend and POCO Pad X1 were not tested.
+- Patch 02 costs power while it is active. This was not measured.
+- Power consumption, timed long playback, 10-bit video, suspend and POCO Pad X1 were not tested.
 - Time spent waiting for a free CAPTURE buffer counts as decode time.
 - With or without this patch, a paused decoder can keep its last clock request while another session runs. This layer does not change that.
